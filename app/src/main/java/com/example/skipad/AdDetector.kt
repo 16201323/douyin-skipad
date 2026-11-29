@@ -123,7 +123,7 @@ internal object AdDetector {
                     for (label in listOf(node.text, node.contentDescription)) {
                         val text = label?.toString()?.trim().orEmpty()
                         val contextLabel = AdRule.normalize(text).removeSuffix("按钮").trimEnd(',', '，')
-                        if (id == "desc" && text.length > 4 && !negativeCaption.containsMatchIn(text) &&
+                        if (id == "desc" && text.length > 4 && !negativeCaption.containsMatchIn(AdRule.captionLabel(text)) &&
                             bounds.top >= screen.top + screen.height() * 0.55f &&
                             bounds.height() <= screen.height() * 0.16f) captionRegions.add(Rect(bounds))
                         if (text.length <= 160 && episode.matches(text)) episodeFound = true
@@ -150,7 +150,7 @@ internal object AdDetector {
                                 if (promotionRule == null && PromotionCardTemplate.matches(node, root, screen)) promotionRule = rule
                             }
                             RuleEvidence.CAPTION -> if (id == "desc" && text.length > 4 &&
-                                !negativeCaption.containsMatchIn(text) &&
+                                !negativeCaption.containsMatchIn(AdRule.captionLabel(text)) &&
                                 bounds.top >= screen.top + screen.height() * 0.55f &&
                                 bounds.height() <= screen.height() * 0.12f) { captionAdFound = true; if (captionRule == null) captionRule = rule }
                             RuleEvidence.PROMPT -> { promptFound = true; if (promptRule == null) promptRule = rule }

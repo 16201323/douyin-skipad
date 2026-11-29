@@ -13,6 +13,16 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], shadows = [QueryNodeShadow::class])
 class AdLayoutRegressionTest {
+    @Test fun captionAdBeforeExpandControlIsRecognizedWithoutMatchingNegativeCaptions() {
+        val pkg = "com.ss.android.ugc.aweme"
+        for ((caption, expected) in listOf("精彩剧情推荐 广告 展开" to true,
+            "精彩剧情推荐 广告展开" to true, "这个视频不是广告 展开" to false,
+            "免费观看免广告 展开" to false, "普通剧情介绍 展开" to false)) {
+            val root = player(pkg)
+            shadowOf(root).addChild(node(pkg, caption, Rect(42, 2249, 914, 2406), "desc"))
+            assertEquals(caption, expected, AdDetector.inspectFocused(root, pkg)!!.isAd)
+        }
+    }
     private val packages = listOf("com.ss.android.ugc.aweme", "com.ss.android.ugc.aweme.lite")
     private fun node(pkg: String, text: String, bounds: Rect, id: String? = null) = AccessibilityNodeInfo.obtain().apply {
         packageName = pkg; this.text = text; isVisibleToUser = true

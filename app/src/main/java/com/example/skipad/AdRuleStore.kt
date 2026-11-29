@@ -31,6 +31,10 @@ internal data class AdRule(val id: String, val name: String, val pattern: String
     companion object {
         private val whitespace = Regex("\\s+")
         fun normalize(value: String): String = value.replace(whitespace, "")
+        /** 抖音会把广告标签和介绍栏的展开控件合并成同一个可访问标签。 */
+        fun captionLabel(value: String): String = normalize(value).let {
+            if (it.endsWith("广告展开")) it.removeSuffix("展开") else it
+        }
     }
 }
 
@@ -59,6 +63,8 @@ internal class AdRuleSet(val rules: List<AdRule>, val version: String) {
         // 可访问标签可能把箭头/直播图标和“按钮”角色并入提示；只剥离已知UI修饰。
         val label = text.trim { it in "⌃⌄↑⇧▥⏫»›‹·•" }.removeSuffix("按钮")
         return matchers.filter { it.matches(text) ||
+            (it.rule.evidence == RuleEvidence.CAPTION && it.rule.mode == RuleMode.SUFFIX &&
+                it.matches(AdRule.captionLabel(value))) ||
             (it.rule.mode == RuleMode.EXACT && (it.rule.evidence == RuleEvidence.PROMPT ||
                 it.rule.evidence == RuleEvidence.LIVE || it.rule.evidence == RuleEvidence.PROMOTION) &&
                 it.matches(label)) }.map { it.rule }
