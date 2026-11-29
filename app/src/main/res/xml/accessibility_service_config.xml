@@ -3,14 +3,14 @@
   无障碍服务配置
   - eventTypes：监听窗口内容变化和窗口状态变化（广告弹出时会触发）
   - feedbackType：通用反馈
-  - flags：默认标志
+  - flags：读取控件 ID、交互窗口与结构节点，避免推广卡片虚拟节点缺少父层级
   - notificationTimeout：系统合并 40ms，业务层另有有界合并与独立复核
 -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/accessibility_service_desc"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowsChanged|typeWindowContentChanged|typeViewTextChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagDefault|flagReportViewIds|flagRetrieveInteractiveWindows"
+    android:accessibilityFlags="flagDefault|flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
     android:canRetrieveWindowContent="true"
     android:canPerformGestures="true"
     android:notificationTimeout="40" />

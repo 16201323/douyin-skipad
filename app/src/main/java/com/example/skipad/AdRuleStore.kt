@@ -10,7 +10,8 @@ internal enum class RuleMode(val label: String) {
 }
 
 internal enum class RuleEvidence(val label: String) {
-    PROMPT("广告提示"), BADGE("边缘小角标"), CAPTION("介绍广告后缀"), LIVE("短剧内直播引流")
+    PROMPT("广告提示"), BADGE("边缘小角标"), CAPTION("介绍广告后缀"), LIVE("短剧内直播引流"),
+    PROMOTION("短剧内推广卡片")
 }
 
 internal data class AdRule(val id: String, val name: String, val pattern: String,
@@ -58,7 +59,8 @@ internal class AdRuleSet(val rules: List<AdRule>, val version: String) {
         // 可访问标签可能把箭头/直播图标和“按钮”角色并入提示；只剥离已知UI修饰。
         val label = text.trim { it in "⌃⌄↑⇧▥⏫»›‹·•" }.removeSuffix("按钮")
         return matchers.filter { it.matches(text) ||
-            (it.rule.mode == RuleMode.EXACT && (it.rule.evidence == RuleEvidence.PROMPT || it.rule.evidence == RuleEvidence.LIVE) &&
+            (it.rule.mode == RuleMode.EXACT && (it.rule.evidence == RuleEvidence.PROMPT ||
+                it.rule.evidence == RuleEvidence.LIVE || it.rule.evidence == RuleEvidence.PROMOTION) &&
                 it.matches(label)) }.map { it.rule }
     }
 
@@ -72,7 +74,8 @@ internal class AdRuleSet(val rules: List<AdRule>, val version: String) {
             AdRule("builtin_wait", "倒计时结束提示", "倒计时结束后可滑动"),
             AdRule("builtin_caption", "介绍末尾广告", "广告", RuleMode.SUFFIX, RuleEvidence.CAPTION),
             AdRule("builtin_live_entry", "短剧内直播入口", "点击进入直播间", evidence = RuleEvidence.LIVE),
-            AdRule("builtin_live_end", "短剧内直播结束", "直播已结束", evidence = RuleEvidence.LIVE)
+            AdRule("builtin_live_end", "短剧内直播结束", "直播已结束", evidence = RuleEvidence.LIVE),
+            AdRule("builtin_promotion_card", "短剧内推广卡片", "免费观看", evidence = RuleEvidence.PROMOTION)
         )
         val defaults: AdRuleSet by lazy { create(defaultRules) }
         fun create(rules: List<AdRule>): AdRuleSet {
@@ -91,9 +94,9 @@ internal class AdRuleStore(context: Context) {
     private var cached: AdRuleSet? = null
 
     @Synchronized fun snapshot(): AdRuleSet {
-        val raw = prefs.getString("ad_rules_v1", null)
+        var raw = prefs.getString("ad_rules_v1", null)
         if (cached != null && raw == cachedRaw) return cached!!
-        val rules = if (raw == null) AdRuleSet.defaultRules else runCatching {
+        var rules = if (raw == null) AdRuleSet.defaultRules else runCatching {
             val array = JSONArray(raw)
             require(array.length() <= MAX_RULES)
             (0 until array.length()).map { index ->
@@ -103,6 +106,19 @@ internal class AdRuleStore(context: Context) {
                     item.optBoolean("enabled", true)).also { require(it.validationError() == null) }
             }.also { list -> require(list.map { it.id }.distinct().size == list.size) }
         }.getOrElse { AdRuleSet.defaultRules }
+        if (!prefs.getBoolean(PROMOTION_MIGRATED, false)) {
+            // Migrate once only. Preserve edited/off rules, deliberately empty lists and capacity limits.
+            if (raw != null && rules.isNotEmpty() && rules.size < MAX_RULES &&
+                rules.none { it.id == "builtin_promotion_card" }) {
+                val added = AdRuleSet.defaultRules.single { it.id == "builtin_promotion_card" }
+                    .copy(enabled = rules.any { it.enabled })
+                rules = rules + added
+                raw = encode(rules)
+            }
+            prefs.edit().putBoolean(PROMOTION_MIGRATED, true).apply {
+                if (raw != null) putString("ad_rules_v1", raw)
+            }.apply()
+        }
         return AdRuleSet.create(rules).also { cachedRaw = raw; cached = it }
     }
 
@@ -110,13 +126,14 @@ internal class AdRuleStore(context: Context) {
         require(rules.size <= MAX_RULES) { "最多保存 $MAX_RULES 条规则" }
         require(rules.map { it.id }.distinct().size == rules.size) { "规则编号重复" }
         rules.forEach { require(it.validationError() == null) { it.validationError()!! } }
-        prefs.edit().putString("ad_rules_v1", encode(rules)).apply()
+        prefs.edit().putString("ad_rules_v1", encode(rules)).putBoolean(PROMOTION_MIGRATED, true).apply()
         cached = null
     }
 
     fun reset() = save(AdRuleSet.defaultRules)
 
     companion object {
+        private const val PROMOTION_MIGRATED = "promotion_card_rules_migrated_v1"
         const val MAX_RULES = 24
         fun encode(rules: List<AdRule>): String = JSONArray().apply {
             rules.forEach { rule -> put(JSONObject().put("id", rule.id).put("name", rule.name)

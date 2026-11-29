@@ -100,7 +100,7 @@ internal class RulesActivity : SettingsPageActivity() {
             setSelection(evidenceTypes.indexOf(existing?.evidence ?: RuleEvidence.PROMPT)); tag = "rule_evidence"
         }
         form.addView(evidence, LinearLayout.LayoutParams(-1, ui.dp(48)))
-        form.addView(ui.label("优先使用完整提示。包含匹配更宽泛；倒计时用 {秒} 代表数字。直播引流还需同页的退出短剧、底部剧名及左下直播标记。", 12f, ui.secondary))
+        form.addView(ui.label("优先使用完整提示。包含匹配更宽泛；倒计时用 {秒} 代表数字。直播引流还需短剧入口、底部剧名及直播标记；推广卡片还需短剧播放器和已适配的卡片结构，单独的免费观看不会触发。", 12f, ui.secondary))
         val dialog = AlertDialog.Builder(this).setTitle(if (existing == null) "添加规则" else "编辑规则")
             .setView(android.widget.ScrollView(this).apply { addView(form) })
             .setPositiveButton("保存", null).setNegativeButton("取消", null).create()
