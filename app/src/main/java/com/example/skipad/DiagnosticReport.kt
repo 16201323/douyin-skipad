@@ -11,7 +11,7 @@ internal enum class LogCategory(val label: String) { ALL("全部"), PROBLEM("问
 internal object DiagnosticReport {
     fun category(entry: RecognitionEntry): LogCategory = when {
         entry.kind == "已确认跳过" -> LogCategory.SUCCESS
-        entry.kind in setOf("发送失败", "未确认跳过", "读取失败", "检测异常", "确认中止", "复核取消") -> LogCategory.PROBLEM
+        entry.kind in setOf("发送失败", "未确认跳过", "读取失败", "检测异常", "确认中止", "复核取消", "兜底不可用") -> LogCategory.PROBLEM
         entry.kind == "识别结果" && (entry.message.contains("上下文不足") || entry.message.contains("孤立角标") || entry.message.contains("无法读取") || entry.message.contains("不可读")) -> LogCategory.PROBLEM
         entry.kind == "识别状态" && entry.message.contains("无障碍尚未连接") -> LogCategory.PROBLEM
         entry.kind == "服务连接" && (entry.message.contains("断开") || entry.message.contains("中断")) -> LogCategory.PROBLEM

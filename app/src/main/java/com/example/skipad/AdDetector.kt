@@ -99,6 +99,8 @@ internal object AdDetector {
         var badgeRule: AdRule? = null
         var captionRule: AdRule? = null
         var liveRule: AdRule? = null
+        val captionRegions = mutableListOf<Rect>()
+        val captionMarkers = mutableListOf<Pair<Rect, AdRule>>()
         var blockingPanel = false
         var visited = 0
         var truncated = false
@@ -115,6 +117,9 @@ internal object AdDetector {
                 if (visible && !outsidePlayer) {
                     for (label in listOf(node.text, node.contentDescription)) {
                         val text = label?.toString()?.trim().orEmpty()
+                        if (id == "desc" && text.length > 4 && !negativeCaption.containsMatchIn(text) &&
+                            bounds.top >= screen.top + screen.height() * 0.55f &&
+                            bounds.height() <= screen.height() * 0.16f) captionRegions.add(Rect(bounds))
                         if (text.length <= 160 && episode.matches(text)) episodeFound = true
                         if (text == "选集" || text == "全集") selectionFound = true
                         if (text == "短剧" || text == "短剧播放器" ||
@@ -126,9 +131,11 @@ internal object AdDetector {
                             bounds.height() <= screen.height() * 0.12f) exitDramaFound = true
                         if (text.length <= 120 && dramaTitle.containsMatchIn(text) &&
                             bounds.top >= screen.top + screen.height() * 0.8f) dramaFooterFound = true
-                        if (text == "直播中" && bounds.top >= screen.top + screen.height() * 0.65f &&
+                        val liveLabel = AdRule.normalize(text).trimStart { it in "▥·•" }
+                        if (liveLabel.startsWith("直播中") && liveLabel.length <= 24 &&
+                            bounds.top >= screen.top + screen.height() * 0.65f &&
                             bounds.left <= screen.left + screen.width() * 0.2f &&
-                            bounds.width() <= screen.width() * 0.3f && bounds.height() <= screen.height() * 0.08f) liveBadgeFound = true
+                            bounds.width() <= screen.width() * 0.5f && bounds.height() <= screen.height() * 0.08f) liveBadgeFound = true
                         for (rule in rules.matching(text)) when (rule.evidence) {
                             RuleEvidence.CAPTION -> if (id == "desc" && text.length > 4 &&
                                 !negativeCaption.containsMatchIn(text) &&
@@ -146,6 +153,10 @@ internal object AdDetector {
                                 val edge = bounds.left <= screen.left + screen.width() * 0.20f ||
                                     bounds.right >= screen.right - screen.width() * 0.20f
                                 if (small && edge) { badgeFound = true; if (badgeRule == null) badgeRule = rule }
+                                if (bounds.top >= screen.top + screen.height() * 0.72f &&
+                                    bounds.width() <= screen.width() * 0.15f && bounds.height() <= screen.height() * 0.05f) {
+                                    captionMarkers.add(Rect(bounds) to rule)
+                                }
                             }
                         }
                     }
@@ -161,6 +172,13 @@ internal object AdDetector {
         if (focused == null) visit(root, false, 0)
         else for (node in focused) visit(node, excludedAncestor(node), 0)
         if (truncated) return null // 扫描不完整不能据此确认广告消失。
+        // 独立广告标签常在介绍栏末尾居中，不能套用两侧角标的位置限制。
+        val captionMarkerRule = captionMarkers.firstOrNull { (marker, _) ->
+            captionRegions.any { caption ->
+                val nearby = Rect(caption).apply { inset(-(screen.width() * 0.12f).toInt(), -(screen.height() * 0.025f).toInt()) }
+                Rect.intersects(nearby, marker)
+            }
+        }?.second
         val inPlayer = !blockingPanel && (exitDramaFound || (selectionFound && (episodeFound || dramaFound)) ||
             (episodeFound && dramaFound) ||
             (episodeFound && promptFound))
@@ -170,20 +188,22 @@ internal object AdDetector {
             promptFound -> promptRule
             liveAd -> liveRule
             exitDramaFound && captionAdFound -> captionRule
+            exitDramaFound && captionMarkerRule != null -> captionMarkerRule
             badgeFound -> badgeRule
             else -> null
         }
         val confidence = when {
             !inPlayer -> AdConfidence.NONE
             promptFound -> AdConfidence.HIGH
-            badgeFound || (exitDramaFound && captionAdFound) || liveAd -> AdConfidence.MEDIUM
+            badgeFound || (exitDramaFound && (captionAdFound || captionMarkerRule != null)) || liveAd -> AdConfidence.MEDIUM
             weakBadgeFound -> AdConfidence.WEAK
             else -> AdConfidence.NONE
         }
         val reason = when (confidence) {
             AdConfidence.HIGH -> "播放器锚点+明确广告提示"
             AdConfidence.MEDIUM -> if (liveAd) "短剧入口+底部剧名+直播标记+直播提示"
-                else if (exitDramaFound && captionAdFound) "退出短剧控件+已验证底部介绍广告后缀" else "播放器锚点+边缘小角标"
+                else if (exitDramaFound && captionAdFound) "退出短剧控件+已验证底部介绍广告后缀"
+                else if (exitDramaFound && captionMarkerRule != null) "退出短剧控件+介绍栏旁广告标签" else "播放器锚点+边缘小角标"
             AdConfidence.WEAK -> "孤立角标缺少位置证据"
             AdConfidence.NONE -> if (inPlayer) "播放器内未发现广告" else "播放器上下文不足或面板遮挡"
         }

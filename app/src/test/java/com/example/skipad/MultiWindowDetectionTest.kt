@@ -83,6 +83,29 @@ class MultiWindowDetectionTest {
         assertEquals(target, ForegroundAppResolver.current(context))
         assertTrue(SkipAdAccessibilityService.observeEvidence(target)?.isAd == true)
     }
+
+    @Test fun semanticPlayerFallbackCanTargetUnfocusedSmallWindowButNotCoveredWindow() {
+        val bounds = Rect(screen.width() / 2, screen.height() / 2, screen.right, screen.bottom)
+        val root = player(bounds).apply {
+            isEnabled = true; isScrollable = true
+            collectionInfo = AccessibilityNodeInfo.CollectionInfo.obtain(10, 1, false)
+            addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+        }
+        var scrolls = 0
+        shadowOf(root).setOnPerformActionListener { action, _ ->
+            if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) { scrolls++; true } else false
+        }
+        val small = window(10, root, bounds, 2, false)
+        val other = node(map, "", screen)
+        val main = window(20, other, screen, 1, true)
+        RootWindowShadow.root = other; RootWindowShadow.windowList = listOf(small, main)
+        val evidence = SkipAdAccessibilityService.observeEvidence(target)!!
+        assertTrue(SkipAdAccessibilityService.trySkipByScroll(target, evidence) { true })
+        assertEquals(1, scrolls)
+        RootWindowShadow.windowList = listOf(window(30, other, screen, 3, true), small)
+        assertFalse(SkipAdAccessibilityService.trySkipByScroll(target, evidence) { true })
+        assertEquals(1, scrolls)
+    }
     @Test fun aCompletelyCoveredWindowCannotBeControlledAndNoOldSelectionIsReused() {
         val root = player(screen)
         val main = window(10, root, screen, 1)

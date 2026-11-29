@@ -65,6 +65,10 @@ class SkipAdAccessibilityService : AccessibilityService() {
             return svc.clickSkipButton(targetPackage, canProceed)
         }
 
+        /** 仅操作提供纵向滚动语义的当前播放器，不向屏幕派发坐标手势。 */
+        internal fun trySkipByScroll(targetPackage: String, expected: AdObservation, canProceed: () -> Boolean): Boolean =
+            instance?.scrollAdPlayer(targetPackage, expected, canProceed) == true
+
         /**
          * 检测当前界面是否正在播放广告
          * 抖音广告界面会显示"广告"字样，通过查找该文字判断
@@ -284,6 +288,54 @@ class SkipAdAccessibilityService : AccessibilityService() {
         } catch (e: Exception) {
             Log.e(TAG, "查找跳过按钮失败: ${e.message}", e)
             return false
+        }
+    }
+
+    private fun scrollAdPlayer(target: String, expected: AdObservation, canProceed: () -> Boolean): Boolean {
+        if (!expected.isAd || expected.packageName != target || !canProceed()) return false
+        return try {
+            val rules = ConfigManager.get(this).adRules.snapshot()
+            if (rules.version != expected.rulesVersion || !ConfigManager.get(this).isAppEnabled(target)) return false
+            val window = resolveTargetWindow() ?: return false
+            if (window.windowId != expected.windowId || window.root.packageName?.toString() != target) return false
+            val root = window.root
+            val screen = Rect().also(root::getBoundsInScreen)
+            val candidates = linkedSetOf<AccessibilityNodeInfo>()
+            val query = rules.rules.firstOrNull { it.id == expected.ruleId && it.enabled }?.query ?: return false
+            // 只沿命中提示的祖先寻找播放器，避免遍历整个应用或误滚评论/商品列表。
+            val nodes = root.findAccessibilityNodeInfosByText(query).orEmpty()
+            if (nodes.size > 60) return false
+            for (node in nodes) {
+                var current: AccessibilityNodeInfo? = node
+                repeat(10) {
+                    current?.let { candidates.add(it); current = it.parent }
+                }
+                if (candidates.size > 120) return false
+            }
+            fun action(node: AccessibilityNodeInfo): Int? {
+                if (node.packageName?.toString() != target || !node.isVisibleToUser || !node.isEnabled || !node.isScrollable) return null
+                val bounds = Rect().also(node::getBoundsInScreen)
+                if (bounds.width() < screen.width() * 0.65f || bounds.height() < screen.height() * 0.5f ||
+                    !bounds.contains(screen.centerX(), screen.centerY())) return null
+                val id = node.viewIdResourceName.orEmpty().lowercase(java.util.Locale.ROOT)
+                if (Regex("comment|reply|search|profile|member|vip").containsMatchIn(id)) return null
+                val actions = node.actionList.map { it.id }
+                if (AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id in actions)
+                    return AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
+                val collection = node.collectionInfo
+                val vertical = (collection != null && collection.columnCount == 1 && collection.rowCount > 1) ||
+                    node.className?.toString()?.contains("vertical", ignoreCase = true) == true
+                return AccessibilityNodeInfo.ACTION_SCROLL_FORWARD.takeIf { vertical && it in actions }
+            }
+            val candidate = candidates.firstNotNullOfOrNull { node -> action(node)?.let { node to it } } ?: return false
+            // 查询期间可能发生窗口切换、规则编辑或暂停，执行前再次核对。
+            val actual = readEvidence(target) ?: return false
+            if (!actual.isAd || actual.scope != expected.scope || actual.ruleKey != expected.ruleKey ||
+                actual.confidence != expected.confidence || !canProceed()) return false
+            candidate.first.performAction(candidate.second)
+        } catch (e: Exception) {
+            Log.w(TAG, "播放器翻页未执行：${e.javaClass.simpleName}")
+            false
         }
     }
 

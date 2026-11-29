@@ -55,7 +55,11 @@ internal class AdRuleSet(val rules: List<AdRule>, val version: String) {
     fun matching(value: String): List<AdRule> {
         val text = AdRule.normalize(value)
         if (text.isEmpty()) return emptyList()
-        return matchers.filter { it.matches(text) }.map { it.rule }
+        // 可访问标签可能把箭头/直播图标和“按钮”角色并入提示；只剥离已知UI修饰。
+        val label = text.trim { it in "⌃⌄↑⇧▥⏫»›‹·•" }.removeSuffix("按钮")
+        return matchers.filter { it.matches(text) ||
+            (it.rule.mode == RuleMode.EXACT && (it.rule.evidence == RuleEvidence.PROMPT || it.rule.evidence == RuleEvidence.LIVE) &&
+                it.matches(label)) }.map { it.rule }
     }
 
     companion object {

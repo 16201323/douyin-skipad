@@ -579,7 +579,9 @@ class FloatingButtonService : Service() {
                 (ConfigManager.get(this).adRules.snapshot().version == actual?.rulesVersion &&
                     SkipAdAccessibilityService.matchesVisibleWindow(target, actual.windowId)))
         }
-        if (result == MediaControlService.Companion.SkipResult.FAILED) {
+        val scrolled = result == MediaControlService.Companion.SkipResult.FAILED && actual?.isAd == true &&
+            SkipAdAccessibilityService.trySkipByScroll(target, actual) { canContinueSkip(isAuto, generation) }
+        if (result == MediaControlService.Companion.SkipResult.FAILED && !scrolled) {
             RecognitionHistory.record(this, "发送失败", "未找到可用的媒体会话或广告跳过按钮", actual, target)
             adGate.markFailed(now)
             if (!isAuto) showSkipMessage("未找到可用的播放会话或跳过按钮")
@@ -588,9 +590,10 @@ class FloatingButtonService : Service() {
         if (actual?.isAd == true) {
             adGate.markSent(actual, now)
             pendingSkip = PendingSkip(target, actual.scope, now, isAuto,
-                result == MediaControlService.Companion.SkipResult.CLICKED, actual)
+                result == MediaControlService.Companion.SkipResult.CLICKED || scrolled, actual)
             scheduleDetection(100L, "verify")
         }
+        if (scrolled) RecognitionHistory.record(this, "兜底跳过", "媒体会话或跳过按钮不可用，已请求播放器翻页，等待画面确认", actual, target)
         Log.i(TAG, "AdPipeline request t=$now automatic=$isAuto confidence=${actual?.confidence}")
         RecognitionHistory.record(this, "已发送请求", if (actual?.isAd == true) "${if (isAuto) "自动" else "手动"}提交跳过请求，等待画面确认"
             else "手动请求已发送；当前无可确认的广告证据，不计入成功次数", actual, target)
@@ -652,9 +655,18 @@ class FloatingButtonService : Service() {
             pending.clearSince = null
             if (observation.isAd && !pending.fallbackTried && now - pending.startedAt >= 2000L) {
                 pending.fallbackTried = true
-                SkipAdAccessibilityService.trySkipByClick(pending.target) {
+                val clicked = SkipAdAccessibilityService.trySkipByClick(pending.target) {
                     canContinueSkip(pending.automatic, generation)
                 }
+                val scrolled = !clicked && SkipAdAccessibilityService.trySkipByScroll(pending.target, pending.evidence) {
+                    canContinueSkip(pending.automatic, generation)
+                }
+                RecognitionHistory.record(this, if (clicked || scrolled) "兜底跳过" else "兜底不可用",
+                    when {
+                        clicked -> "媒体请求后广告仍在，已请求点击广告跳过按钮，等待画面确认"
+                        scrolled -> "媒体请求后广告仍在，已请求播放器翻页，等待画面确认"
+                        else -> "媒体请求后广告仍在，未找到可安全操作的跳过按钮或纵向播放器"
+                    }, pending.evidence)
             }
         }
         if (now - pending.startedAt >= 6000L) {
