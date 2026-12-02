@@ -57,6 +57,16 @@ class SkipAdAccessibilityService : AccessibilityService() {
         }
 
         /**
+         * 廉价布局复选：仅重新解析窗口列表与选中项（毫秒级），不遍历节点树。
+         * 返回选中窗口的 (windowId, 包名)；null 表示当前无可操作目标窗口。
+         * 供布局事件的快速路径比对「选中窗口是否与上次全量扫描一致」。
+         */
+        internal fun revalidateTarget(): Pair<Int, String>? {
+            val window = instance?.resolveTargetWindow() ?: return null
+            return Pair(window.windowId, window.root.packageName?.toString().orEmpty())
+        }
+
+        /**
          * 尝试通过无障碍服务点击"跳过"按钮
          * @return 是否成功点击
          */

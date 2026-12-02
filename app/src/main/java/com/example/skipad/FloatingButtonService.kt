@@ -78,7 +78,8 @@ class FloatingButtonService : Service() {
             val throttle = if (config.fastSkip) 40L else 80L
             val minGap = if (config.fastSkip) 20L else 30L
             val delay = if (windowChange) 0L else maxOf(minGap, service.lastDetectionAt + throttle - now)
-            service.scheduleDetection(delay, "event")
+            // 布局/内容分层：布局事件（windowChange=true）走廉价复选快速路径，内容事件始终全量扫描。
+            service.scheduleDetection(delay, if (windowChange) "event-window" else "event-content")
         }
     }
 
@@ -99,6 +100,8 @@ class FloatingButtonService : Service() {
     @Volatile private var interactionActive = false
     // 最近一次检测线程确认的已启用目标 App；主线程据此自适应轮询间隔，避免主线程读节点。
     @Volatile private var lastTargetApp: String? = null
+    // 上次全量扫描命中的目标窗口 ID；布局事件据此做廉价复选，选中窗口未变则跳过全量扫描。
+    @Volatile private var lastSelectedWindowId: Int? = null
     private val interactionGeneration = AtomicLong(0L)
     private var dragFramePending = false
     private val dragPositionFrame = Runnable {
@@ -125,7 +128,10 @@ class FloatingButtonService : Service() {
     private var lastEvidenceSummary: String? = null
     private val detectionTask = Runnable {
         scheduledAt = null
-        runDetection(scheduledCause)
+        val cause = scheduledCause
+        // 先复位排队原因，避免本次运行期间发起的合并读到上一轮遗留值。
+        scheduledCause = "poll"
+        runDetection(cause)
     }
 
     /** 检测状态和跨进程查询串行在专用线程；主线程只处理窗口与触摸。 */
@@ -141,10 +147,15 @@ class FloatingButtonService : Service() {
             return
         }
         val due = SystemClock.uptimeMillis() + delayMs.coerceAtLeast(0L)
-        if (scheduledAt?.let { it <= due } == true) return
+        if (scheduledAt?.let { it <= due } == true) {
+            // 内容事件合并进已排队的窗口事件时升级为全量扫描，保证内容变化不会被布局事件的廉价复选吞掉。
+            if (cause == "event-content" && scheduledCause == "event-window") scheduledCause = "event-content"
+            return
+        }
         detectionHandler.removeCallbacks(detectionTask)
         scheduledAt = due
-        scheduledCause = cause
+        // 反向同理：窗口事件抢到更早的执行时机时，保留已排队内容事件的全量意图。
+        scheduledCause = if (scheduledCause == "event-content" && cause == "event-window") "event-content" else cause
         detectionHandler.postAtTime(detectionTask, due)
     }
 
@@ -707,6 +718,14 @@ class FloatingButtonService : Service() {
             adGate.cancelCandidate()
             return
         }
+        // 布局/内容分层：布局事件只重新确认选中窗口几何（毫秒级，不遍历节点树）；
+        // 选中窗口与上次全量扫描一致时直接跳过全量扫描——内容未变时结果必然相同。
+        // 复选失败（返回 null）或窗口变化时落入全量路径，保持原有状态记录与日志语义。
+        if (cause == "event-window" && target != null) {
+            val selection = SkipAdAccessibilityService.revalidateTarget()
+            if (selection != null && selection.second == target &&
+                selection.first == lastSelectedWindowId) return
+        }
         if (!SkipAdAccessibilityService.isRunning() || target == null ||
             !ConfigManager.get(this).isAppEnabled(target)) {
             val unavailable = when {
@@ -725,6 +744,8 @@ class FloatingButtonService : Service() {
         lastTargetApp = target
         val start = SystemClock.uptimeMillis()
         val observation = SkipAdAccessibilityService.observeEvidence(target)
+        // 记录本次全量扫描命中的窗口；观测失败时保留旧值，避免事件风暴中反复重置快速路径。
+        lastSelectedWindowId = observation?.windowId ?: lastSelectedWindowId
         val now = SystemClock.uptimeMillis()
         if (!canContinueSkip(true, generation)) {
             adGate.cancelCandidate()
