@@ -3,12 +3,14 @@ package com.example.skipad
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 
-/** Douyin 38.8.0 vivo capture. IDs describe a verified nested template, never standalone ad evidence. */
+/**
+ * 短剧播放器内的推广卡片结构模板。靠「提交按钮角色 + 低位卡片几何 + 可滚动大幅播放器祖先」
+ * 匹配，不依赖抖音易变的混淆资源 ID（如 q3m/2f/viewpager），避免版本升级后失效。
+ * 单独的行动按钮文案永远不是广告证据，必须整套结构成立才会被 [com.example.skipad.AdDetector] 采纳。
+ */
 internal object PromotionCardTemplate {
-    // The real capture has 28 ancestors; retain a hard bound for malformed/unexpected trees.
+    // 真实抓取有 28 层祖先；给异常/未知树留一个硬上限。
     private const val MAX_ANCESTORS = 40
-    private const val HOST_ID = "q3m"
-    private const val OUTER_ID = "2f"
     private val excluded = Regex("comment|reply|search|member|vip|profile")
 
     private fun bounds(node: AccessibilityNodeInfo) = Rect().also(node::getBoundsInScreen)
@@ -37,9 +39,12 @@ internal object PromotionCardTemplate {
     fun isPlayerPager(node: AccessibilityNodeInfo, root: AccessibilityNodeInfo, screen: Rect): Boolean {
         if (id(node) != "viewpager" || !node.isScrollable) return false
         val frame = bounds(node)
-        return frame.width() >= screen.width() * .65f && frame.height() >= screen.height() * .5f &&
-            frame.contains(screen.centerX(), screen.centerY()) && chain(node, root, screen) != null
+        return isLargePlayerFrame(frame, screen) && chain(node, root, screen) != null
     }
+
+    private fun isLargePlayerFrame(frame: Rect, screen: Rect): Boolean =
+        frame.width() >= screen.width() * .65f && frame.height() >= screen.height() * .5f &&
+            frame.contains(screen.centerX(), screen.centerY())
 
     fun matches(cta: AccessibilityNodeInfo, root: AccessibilityNodeInfo, screen: Rect): Boolean {
         val nodes = chain(cta, root, screen) ?: return false
@@ -48,7 +53,7 @@ internal object PromotionCardTemplate {
             ctaBounds.bottom > screen.top + screen.height() * .92f ||
             ctaBounds.height() > screen.height() * .08f || ctaBounds.width() > screen.width() * .6f) return false
 
-        // The accessible submit role can include disabled/dimmed qualifiers. Do not click this control.
+        // 可访问的提交按钮角色可能带禁用/置灰等修饰。此处绝不点击该控件，只做结构判定。
         val submit = nodes.getOrNull(1) ?: return false
         val roles = AdRule.normalize(submit.contentDescription?.toString().orEmpty()).split(',', '，')
         val submitBounds = bounds(submit)
@@ -56,12 +61,13 @@ internal object PromotionCardTemplate {
             submitBounds.width() < screen.width() * .45f || submitBounds.width() > screen.width() * .85f ||
             submitBounds.height() < screen.height() * .025f || submitBounds.height() > screen.height() * .12f) return false
 
-        val hostIndex = nodes.indexOfFirst { id(it) == HOST_ID }
-        val outerIndex = nodes.indexOfFirst { id(it) == OUTER_ID }
-        if (hostIndex < 3 || outerIndex != hostIndex + 1 ||
-            !bounds(nodes[hostIndex]).contains(submitBounds) ||
-            !bounds(nodes[outerIndex]).contains(bounds(nodes[hostIndex]))) return false
-        val card = nodes.subList(2, hostIndex).any { node ->
+        // 播放器容器：承载卡片、可滚动且覆盖屏幕中心的大幅画面。不依赖易变的混淆资源 ID，
+        // 抖音换版本重命名 viewpager/q3m/2f 时仍可命中；角色与几何约束负责防误判。
+        val pagerIndex = nodes.indexOfFirst { it.isScrollable && isLargePlayerFrame(bounds(it), screen) }
+        if (pagerIndex < 2) return false
+
+        // 卡片：提交按钮与播放器之间的匿名低位容器，承载行动按钮。
+        return nodes.subList(2, pagerIndex).any { node ->
             val frame = bounds(node)
             id(node).isEmpty() && frame.contains(submitBounds) &&
                 frame.left >= screen.left && frame.left <= screen.left + screen.width() * .1f &&
@@ -71,6 +77,5 @@ internal object PromotionCardTemplate {
                 frame.bottom <= screen.top + screen.height() * .94f &&
                 frame.height() >= screen.height() * .12f && frame.height() <= screen.height() * .30f
         }
-        return card && nodes.drop(outerIndex + 1).any { isPlayerPager(it, root, screen) }
     }
 }

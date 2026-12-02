@@ -197,7 +197,9 @@ internal object AdDetector {
             (episodeFound && dramaFound) ||
             (episodeFound && promptFound))
         val liveAd = liveRule != null && exitDramaFound && dramaFooterFound && liveBadgeFound
-        val promotionAd = promotionRule != null && exitDramaFound && dramaFooterFound && pagerFound
+        // 推广卡片广告（如豆包下载卡）常把底部剧名栏挤掉，故只要求短剧播放器入口成立 + 卡片结构模板命中，
+        // 不再强依赖底部剧名与 viewpager 资源 ID；模板内部已校验可滚动播放器祖先与低位卡片几何。
+        val promotionAd = promotionRule != null && exitDramaFound
         val matchedRule = when {
             !inPlayer -> null
             promptFound -> promptRule
@@ -218,7 +220,7 @@ internal object AdDetector {
         val reason = when (confidence) {
             AdConfidence.HIGH -> "播放器锚点+明确广告提示"
             AdConfidence.MEDIUM -> if (liveAd) "短剧入口+底部剧名+直播标记+直播提示"
-                else if (promotionAd) "短剧入口+底部剧名+推广卡片模板38.8+行动按钮"
+                else if (promotionAd) "短剧入口+推广卡片结构+行动按钮"
                 else if (exitDramaFound && captionAdFound) "退出短剧控件+已验证底部介绍广告后缀"
                 else if (exitDramaFound && captionMarkerRule != null) "退出短剧控件+介绍栏旁广告标签" else "播放器锚点+边缘小角标"
             AdConfidence.WEAK -> if (promotionCtaFound) "推广提示缺少已验证卡片结构" else "孤立角标缺少位置证据"

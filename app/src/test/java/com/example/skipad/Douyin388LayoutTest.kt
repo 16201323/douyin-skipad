@@ -103,12 +103,14 @@ class Douyin388LayoutTest {
     }
 
     @Test fun everyRequiredPieceMustBePresentAndInTheCorrectRegion() {
+        // 校验真正的结构约束，而不是抖音易变的混淆资源 ID：换 ID 不应破坏识别；
+        // 但缺少提交按钮角色、可滚动播放器、低位卡片几何等任一关键条件都必须阻止跳过。
         val mutations: List<(Page) -> Unit> = listOf(
             { it.exit.text = "返回" }, { it.exit.setBoundsInScreen(Rect(162, 1200, 402, 1266)) },
             { it.footer.text = "普通视频" }, { it.pager.isScrollable = false },
-            { it.outer.viewIdResourceName = "$pkg:id/unknown_outer" },
-            { it.host.viewIdResourceName = "$pkg:id/unknown_card" },
-            { it.submit.contentDescription = "普通按钮" }, { it.cta.contentDescription = "免费" },
+            { it.pager.setBoundsInScreen(Rect(0, 0, 1080, 200)) },
+            { it.submit.contentDescription = "提交,变暗" }, { it.submit.contentDescription = "普通按钮" },
+            { it.cta.contentDescription = "免费" },
             { it.cta.setBoundsInScreen(Rect(336, 400, 516, 460)) },
             { it.card.setBoundsInScreen(Rect(0, 0, 1080, 2392)) },
             { it.host.isVisibleToUser = false }, { it.cta.isVisibleToUser = false },
@@ -129,8 +131,8 @@ class Douyin388LayoutTest {
         page.cta.contentDescription = "红果免费短剧"
         assertFalse(AdDetector.inspectFocused(page.root, pkg)!!.isAd)
         page.cta.contentDescription = "免费观看"
-        page.host.viewIdResourceName = null
-        assertFalse("A generic CTA must not be sufficient", AdDetector.inspectFocused(page.root, pkg)!!.isAd)
+        page.submit.contentDescription = "普通按钮"
+        assertFalse("A generic CTA must not be sufficient without verified structure", AdDetector.inspectFocused(page.root, pkg)!!.isAd)
     }
 
     @Test fun genericExitWithoutFooterAndPagerCannotEnableOtherAdRules() {
@@ -164,11 +166,13 @@ class Douyin388LayoutTest {
         val observed = AdDetector.inspectFocused(page.root, pkg)!!
         val gate = AdSkipGate()
         gate.markSent(observed, 0)
-        page.host.viewIdResourceName = "$pkg:id/unknown_card"
+        // 结构不再成立（提交按钮失去提交角色）但播放器上下文仍在 → 保持 WEAK 不确定，
+        // 不能确认广告消失、不能解锁重复跳过。
+        page.submit.contentDescription = "普通按钮"
         val unknown = AdDetector.inspectFocused(page.root, pkg)!!
-        assertEquals("Unknown promotion must stay uncertain", AdConfidence.WEAK, unknown.confidence)
+        assertEquals("Broken promotion structure must stay uncertain", AdConfidence.WEAK, unknown.confidence)
         gate.evaluate(unknown, 400); gate.evaluate(unknown, 1500)
-        page.host.viewIdResourceName = "$pkg:id/q3m"
+        page.submit.contentDescription = "提交,按钮,变暗,不可点击"
         assertFalse(gate.evaluate(AdDetector.inspectFocused(page.root, pkg), 2000).send)
         assertFalse(gate.evaluate(AdDetector.inspectFocused(page.root, pkg), 2400).send)
     }
@@ -235,7 +239,7 @@ class Douyin388LayoutTest {
         val custom = AdRuleSet.defaultRules.single { it.id == ruleId }.copy(pattern = "点击观看")
         val rules = AdRuleSet.create(listOf(custom))
         assertTrue(AdDetector.inspectFocused(page.root, pkg, rules)!!.isAd)
-        page.outer.viewIdResourceName = "$pkg:id/unknown"
-        assertFalse(AdDetector.inspectFocused(page.root, pkg, rules)!!.isAd)
+        page.submit.contentDescription = "普通按钮"
+        assertFalse("Edited CTA text still requires the verified structure", AdDetector.inspectFocused(page.root, pkg, rules)!!.isAd)
     }
 }

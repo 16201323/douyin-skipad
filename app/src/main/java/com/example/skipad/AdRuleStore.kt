@@ -81,7 +81,10 @@ internal class AdRuleSet(val rules: List<AdRule>, val version: String) {
             AdRule("builtin_caption", "介绍末尾广告", "广告", RuleMode.SUFFIX, RuleEvidence.CAPTION),
             AdRule("builtin_live_entry", "短剧内直播入口", "点击进入直播间", evidence = RuleEvidence.LIVE),
             AdRule("builtin_live_end", "短剧内直播结束", "直播已结束", evidence = RuleEvidence.LIVE),
-            AdRule("builtin_promotion_card", "短剧内推广卡片", "免费观看", evidence = RuleEvidence.PROMOTION)
+            AdRule("builtin_promotion_card", "短剧内推广卡片", "免费观看", evidence = RuleEvidence.PROMOTION),
+            AdRule("builtin_promo_download", "推广卡片·极速下载", "极速下载", evidence = RuleEvidence.PROMOTION),
+            AdRule("builtin_promo_open", "推广卡片·立即打开", "立即打开", evidence = RuleEvidence.PROMOTION),
+            AdRule("builtin_promo_install", "推广卡片·立即下载", "立即下载", evidence = RuleEvidence.PROMOTION)
         )
         val defaults: AdRuleSet by lazy { create(defaultRules) }
         fun create(rules: List<AdRule>): AdRuleSet {
@@ -125,6 +128,22 @@ internal class AdRuleStore(context: Context) {
                 if (raw != null) putString("ad_rules_v1", raw)
             }.apply()
         }
+        if (!prefs.getBoolean(PROMO_CTA_MIGRATED, false)) {
+            // 一次性追加新增的推广卡片行动按钮规则；保留用户编辑、关闭状态、刻意清空与容量上限，不复活已删除规则。
+            if (raw != null && rules.isNotEmpty() && rules.size < MAX_RULES) {
+                val anyEnabled = rules.any { it.enabled }
+                for (builtin in AdRuleSet.defaultRules) {
+                    if (builtin.evidence == RuleEvidence.PROMOTION && builtin.id != "builtin_promotion_card" &&
+                        rules.none { it.id == builtin.id } && rules.size < MAX_RULES) {
+                        rules = rules + builtin.copy(enabled = anyEnabled)
+                    }
+                }
+                raw = encode(rules)
+            }
+            prefs.edit().putBoolean(PROMO_CTA_MIGRATED, true).apply {
+                if (raw != null) putString("ad_rules_v1", raw)
+            }.apply()
+        }
         return AdRuleSet.create(rules).also { cachedRaw = raw; cached = it }
     }
 
@@ -132,7 +151,8 @@ internal class AdRuleStore(context: Context) {
         require(rules.size <= MAX_RULES) { "最多保存 $MAX_RULES 条规则" }
         require(rules.map { it.id }.distinct().size == rules.size) { "规则编号重复" }
         rules.forEach { require(it.validationError() == null) { it.validationError()!! } }
-        prefs.edit().putString("ad_rules_v1", encode(rules)).putBoolean(PROMOTION_MIGRATED, true).apply()
+        prefs.edit().putString("ad_rules_v1", encode(rules))
+            .putBoolean(PROMOTION_MIGRATED, true).putBoolean(PROMO_CTA_MIGRATED, true).apply()
         cached = null
     }
 
@@ -140,6 +160,7 @@ internal class AdRuleStore(context: Context) {
 
     companion object {
         private const val PROMOTION_MIGRATED = "promotion_card_rules_migrated_v1"
+        private const val PROMO_CTA_MIGRATED = "promo_cta_rules_migrated_v1"
         const val MAX_RULES = 24
         fun encode(rules: List<AdRule>): String = JSONArray().apply {
             rules.forEach { rule -> put(JSONObject().put("id", rule.id).put("name", rule.name)
