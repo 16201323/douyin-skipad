@@ -153,10 +153,12 @@ class SkipAdAccessibilityService : AccessibilityService() {
 
     private fun readEvidence(target: String): AdObservation? {
         return try {
-            if (!ConfigManager.get(this).isAppEnabled(target)) return null
+            val config = ConfigManager.get(this)
+            if (!config.isAppEnabled(target)) return null
             val window = resolveTargetWindow() ?: return null
             if (window.root.packageName?.toString() != target) return null
-            AdDetector.inspectFocused(window.root, target, ConfigManager.get(this).adRules.snapshot())?.copy(windowId = window.windowId)
+            AdDetector.inspectFocused(window.root, target, config.adRules.snapshot(),
+                fastConfirm = config.fastSkip)?.copy(windowId = window.windowId)
         } catch (e: Exception) {
             Log.e(TAG, "读取广告证据失败", e)
             RecognitionHistory.record(this, "读取失败", "无法读取广告证据：${e.javaClass.simpleName}", packageName = target)

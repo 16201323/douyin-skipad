@@ -16,11 +16,14 @@ internal data class AdObservation(
     val reason: String,
     val ruleId: String? = null,
     val ruleName: String? = null,
-    val rulesVersion: String = ""
+    val rulesVersion: String = "",
+    // 极速模式下由检测器按证据强度覆盖确认窗口；null 表示沿用 confidence 默认值（兼容旧测试与保守模式）。
+    val confirmMs: Long? = null
 ) {
     val scope: String get() = "$packageName:$windowId"
     val isAd: Boolean get() = inPlayer && confidence >= AdConfidence.MEDIUM
     val ruleKey: String get() = "$rulesVersion:$ruleId"
+    val effectiveConfirmMs: Long get() = confirmMs ?: confidence.confirmMs
 }
 
 /** 一次有界扫描。没有经过真机验证的资源 ID 只用于排除区域，不作为广告白名单。 */
@@ -30,10 +33,12 @@ internal object AdDetector {
     private val dramaTitle = Regex("^短剧\\s*[·•]\\s*\\S+")
     private val negativeCaption = Regex("(?:不是|没有|免|无|去)广告$")
 
-    fun inspect(root: AccessibilityNodeInfo, target: String, rules: AdRuleSet = AdRuleSet.defaults): AdObservation? = inspectSnapshot(root, target, rules)
+    fun inspect(root: AccessibilityNodeInfo, target: String, rules: AdRuleSet = AdRuleSet.defaults,
+        fastConfirm: Boolean = false): AdObservation? = inspectSnapshot(root, target, rules, fastConfirm = fastConfirm)
 
     /** 系统定向查询取代千节点跨进程遍历；已实测的布局只读取少数相关控件。 */
-    fun inspectFocused(root: AccessibilityNodeInfo, target: String, rules: AdRuleSet = AdRuleSet.defaults): AdObservation? {
+    fun inspectFocused(root: AccessibilityNodeInfo, target: String, rules: AdRuleSet = AdRuleSet.defaults,
+        fastConfirm: Boolean = false): AdObservation? {
         if (root.packageName?.toString() != target) return null
         val selected = mutableListOf<AccessibilityNodeInfo>()
         for (id in listOf("desc", "cq-", "b4=", "viewpager")) {
@@ -51,7 +56,7 @@ internal object AdDetector {
         }
         if (selected.isEmpty()) {
             // 少量节点的版本仍可识别；大树不再退回秒级扫描，未知布局保守不动作。
-            return inspectSnapshot(root, target, rules, maxNodes = 32)
+            return inspectSnapshot(root, target, rules, maxNodes = 32, fastConfirm = fastConfirm)
         }
         val contextual = selected.distinct().toMutableList()
         for (node in selected.distinct()) {
@@ -66,7 +71,7 @@ internal object AdDetector {
         }
         val distinct = contextual.distinct()
         if (distinct.size > 120) return null
-        return inspectSnapshot(root, target, rules, distinct)
+        return inspectSnapshot(root, target, rules, distinct, fastConfirm = fastConfirm)
     }
 
     private fun excludedAncestor(node: AccessibilityNodeInfo): Boolean {
@@ -81,7 +86,8 @@ internal object AdDetector {
     }
 
     private fun inspectSnapshot(root: AccessibilityNodeInfo, target: String, rules: AdRuleSet,
-        focused: List<AccessibilityNodeInfo>? = null, maxNodes: Int = 1200): AdObservation? {
+        focused: List<AccessibilityNodeInfo>? = null, maxNodes: Int = 1200,
+        fastConfirm: Boolean = false): AdObservation? {
         if (root.packageName?.toString() != target) return null
         val screen = Rect().also(root::getBoundsInScreen)
         if (screen.isEmpty) return null
@@ -226,9 +232,17 @@ internal object AdDetector {
             AdConfidence.WEAK -> if (promotionCtaFound) "推广提示缺少已验证卡片结构" else "孤立角标缺少位置证据"
             AdConfidence.NONE -> if (inPlayer) "播放器内未发现广告" else "播放器上下文不足或面板遮挡"
         }
+        // 极速模式：按证据强度缩短确认窗口。HIGH（显式跳过按钮）与已验证结构的 MEDIUM 用更短窗口，
+        // 弱 MEDIUM（仅角标）仍保守以防误判；AdSkipGate 对缩短后的 MEDIUM 另要求连续两次稳定观测。
+        val confirmMs = if (fastConfirm) when (confidence) {
+            AdConfidence.HIGH -> 50L
+            AdConfidence.MEDIUM -> if (promotionAd || liveAd ||
+                (exitDramaFound && (captionAdFound || captionMarkerRule != null))) 80L else 120L
+            else -> null
+        } else null
         return AdObservation(target, root.windowId, inPlayer, confidence,
             "$reason episode=$episodeFound selection=$selectionFound drama=$dramaFound exit=$exitDramaFound panel=$blockingPanel" +
                 " pager=$pagerFound footer=$dramaFooterFound promotionCta=$promotionCtaFound card=${promotionRule != null}",
-            matchedRule?.id, matchedRule?.name, rules.version)
+            matchedRule?.id, matchedRule?.name, rules.version, confirmMs)
     }
 }

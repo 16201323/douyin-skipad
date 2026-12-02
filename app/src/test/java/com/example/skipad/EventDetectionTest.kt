@@ -71,6 +71,7 @@ class EventDetectionTest {
         CountingTransportShadow.count = 0
         ConfigManager::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
         context.getSharedPreferences("skip_ad_config", Context.MODE_PRIVATE).edit().clear().commit()
+        ConfigManager.get(context).fastSkip = false
         shadowOf(context.getSystemService(Context.POWER_SERVICE) as PowerManager).setIsInteractive(true)
         shadowOf(context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).setKeyguardLocked(false)
         ShadowSettings.setCanDrawOverlays(true)

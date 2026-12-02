@@ -27,6 +27,7 @@ class ConfigManager private constructor(context: Context) {
         private const val KEY_ENABLED_APPS = "enabled_apps"       // 启用的 App 包名（逗号分隔）
         private const val KEY_AUTO_SKIP = "auto_skip"             // 自动跳过开关
         private const val KEY_DETECT_INTERVAL = "detect_interval" // 广告检测轮询间隔（毫秒）
+        private const val KEY_FAST_SKIP = "fast_skip"             // 极速跳过开关（≤200ms）
         private const val KEY_CONTENT_MODE = "content_mode"       // 内容模式：0=文字 1=图片
         private const val KEY_IMAGE_PATH = "image_path"           // 裁剪后图片的私有目录绝对路径
         private const val KEY_BUTTON_X = "button_x"               // 记忆的悬浮窗 x 坐标（-1 表示未设置，用默认位置）
@@ -56,6 +57,10 @@ class ConfigManager private constructor(context: Context) {
         private const val DEFAULT_TEXT = "跳过"               // 默认有文字
         private const val DEFAULT_SHAPE = SHAPE_ROUND_RECT    // 圆角矩形
         private const val DEFAULT_TEXT_SIZE = 14f
+
+        // 极速模式轮询间隔：目标 App 内加密以压低首次观测延迟；非目标/黑屏时放缓以省资源。
+        const val DEFAULT_FAST_POLL_MS = 150
+        const val DEFAULT_IDLE_POLL_MS = 1500
 
         @Volatile
         private var instance: ConfigManager? = null
@@ -131,6 +136,13 @@ class ConfigManager private constructor(context: Context) {
     var detectIntervalMs: Int
         get() = prefs.getInt(KEY_DETECT_INTERVAL, 500)
         set(value) = prefs.edit().putInt(KEY_DETECT_INTERVAL, value.coerceIn(200, 2000)).apply()
+
+    // ===== 极速跳过（≤200ms，默认开启）=====
+    // 开启后在目标 App 内用更短确认窗口 + 更密轮询，广告出现后约 200ms 内跳过；
+    // 非目标 App 或黑屏时自动放缓/停检，切回目标 App 即恢复正常频率。关闭则回退到保守时序。
+    var fastSkip: Boolean
+        get() = prefs.getBoolean(KEY_FAST_SKIP, true)
+        set(value) = prefs.edit().putBoolean(KEY_FAST_SKIP, value).apply()
 
     // ===== 悬浮窗位置记忆 =====
     // 保存拖动后的位置（x/y 为 WindowManager gravity=END|CENTER_VERTICAL 坐标系下的偏移量）。

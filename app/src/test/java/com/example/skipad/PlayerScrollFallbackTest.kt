@@ -34,7 +34,7 @@ class PlayerScrollFallbackTest {
     @Before fun setup() {
         ConfigManager::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
         context.getSharedPreferences("skip_ad_config", Context.MODE_PRIVATE).edit().clear().commit()
-        ConfigManager.get(context).apply { autoSkip = true; floatingEnabled = false; detectIntervalMs = 500 }
+        ConfigManager.get(context).apply { autoSkip = true; floatingEnabled = false; detectIntervalMs = 500; fastSkip = false }
         RecognitionHistory.clear(context)
         shadowOf(context.getSystemService(PowerManager::class.java)).setIsInteractive(true)
         shadowOf(context.getSystemService(KeyguardManager::class.java)).setKeyguardLocked(false)

@@ -633,7 +633,16 @@ class MainActivity : AppCompatActivity() {
         val detection = ui.card()
         cardTitle(detection, "补充检测", "页面变化时优先检测，此间隔用于补漏。")
         addSlider(detection, "检查间隔", config.detectIntervalMs, 200, 2000, { "${it} ms" }) { config.detectIntervalMs = it }
-        detection.addView(ui.label("间隔越小，补漏越及时，也会增加耗电。", 12f, ui.secondary))
+        val fastRow = ui.row().apply { minimumHeight = ui.dp(56) }
+        fastRow.addView(ui.label("极速跳过", 14f, medium = true), LinearLayout.LayoutParams(0, -2, 1f))
+        fastRow.addView(SwitchCompat(this).apply {
+            isChecked = config.fastSkip
+            contentDescription = "极速跳过"
+            minimumHeight = ui.dp(48)
+            setOnCheckedChangeListener { _, checked -> config.fastSkip = checked }
+        })
+        detection.addView(fastRow)
+        detection.addView(ui.label("开启后广告约 200ms 内跳过（更灵敏，非目标 App/黑屏自动停检省电）；关闭回退到保守时序以降低误判。", 12f, ui.secondary))
         parent.addView(detection)
 
         val about = ui.card()

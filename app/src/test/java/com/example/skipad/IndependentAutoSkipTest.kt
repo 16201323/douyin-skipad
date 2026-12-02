@@ -31,6 +31,7 @@ class IndependentAutoSkipTest {
     @Before fun setup() {
         ConfigManager::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
         context.getSharedPreferences("skip_ad_config", Context.MODE_PRIVATE).edit().clear().commit()
+        ConfigManager.get(context).fastSkip = false
         ShadowSettings.setCanDrawOverlays(false)
         RootWindowShadow.root = AccessibilityNodeInfo.obtain().apply {
             packageName = "com.ss.android.ugc.aweme"; isVisibleToUser = true

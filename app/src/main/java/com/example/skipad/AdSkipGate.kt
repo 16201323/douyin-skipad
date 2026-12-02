@@ -3,7 +3,8 @@ package com.example.skipad
 /** 独立于 Android 定时器的确认/去重状态。未知页面只取消候选，不解除已执行锁。 */
 internal class AdSkipGate {
     data class Decision(val send: Boolean = false, val recheckMs: Long? = null, val newCandidate: Boolean = false)
-    private data class Candidate(val scope: String, val confidence: AdConfidence, val ruleKey: String, val firstAt: Long)
+    private data class Candidate(val scope: String, val confidence: AdConfidence, val ruleKey: String,
+        val firstAt: Long, val confirmMs: Long, val requireTwoSamples: Boolean, var samples: Int = 1)
     private data class ClearState(val scope: String, val since: Long)
     private var candidate: Candidate? = null
     private val attemptedPackages = mutableSetOf<String>()
@@ -42,12 +43,19 @@ internal class AdSkipGate {
             return Decision()
         }
         val previous = candidate
+        val confirmMs = observation.effectiveConfirmMs
+        // 仅当极速模式把窗口缩到比默认短时，才要求 MEDIUM 连续两次稳定观测，防止单帧瞬态误判；HIGH 显式按钮单帧即可信。
+        val requireTwoSamples = observation.confirmMs != null &&
+            observation.confirmMs < observation.confidence.confirmMs && observation.confidence == AdConfidence.MEDIUM
         val changed = previous == null || previous.scope != observation.scope ||
-            previous.confidence != observation.confidence || previous.ruleKey != observation.ruleKey
-        if (changed) candidate = Candidate(observation.scope, observation.confidence, observation.ruleKey, now)
+            previous.confidence != observation.confidence || previous.ruleKey != observation.ruleKey ||
+            previous.confirmMs != confirmMs
+        candidate = if (changed) Candidate(observation.scope, observation.confidence, observation.ruleKey, now, confirmMs, requireTwoSamples)
+        else previous!!.copy(samples = previous.samples + 1)
         val current = candidate!!
-        val dueAt = maxOf(current.firstAt + current.confidence.confirmMs, nextAllowedAt)
-        return if (now >= dueAt) Decision(send = true)
+        val dueAt = maxOf(current.firstAt + current.confirmMs, nextAllowedAt)
+        val ready = now >= dueAt && (!current.requireTwoSamples || current.samples >= 2)
+        return if (ready) Decision(send = true)
         else Decision(recheckMs = dueAt - now, newCandidate = changed)
     }
 

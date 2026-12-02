@@ -74,7 +74,10 @@ class FloatingButtonService : Service() {
             if (!config.autoSkip && service.pendingSkip == null) return
             if (!windowChange && (pkg == null || !config.isAppEnabled(pkg))) return
             val now = SystemClock.uptimeMillis()
-            val delay = if (windowChange) 0L else maxOf(30L, service.lastDetectionAt + 80L - now)
+            // 极速模式下把内容变化的节流从 80ms 收紧到 40ms，让确认窗口的第二次观测尽快到位。
+            val throttle = if (config.fastSkip) 40L else 80L
+            val minGap = if (config.fastSkip) 20L else 30L
+            val delay = if (windowChange) 0L else maxOf(minGap, service.lastDetectionAt + throttle - now)
             service.scheduleDetection(delay, "event")
         }
     }
@@ -94,6 +97,8 @@ class FloatingButtonService : Service() {
     private lateinit var detectionHandler: Handler
     @Volatile private var pollingStarted = false
     @Volatile private var interactionActive = false
+    // 最近一次检测线程确认的已启用目标 App；主线程据此自适应轮询间隔，避免主线程读节点。
+    @Volatile private var lastTargetApp: String? = null
     private val interactionGeneration = AtomicLong(0L)
     private var dragFramePending = false
     private val dragPositionFrame = Runnable {
@@ -203,9 +208,17 @@ class FloatingButtonService : Service() {
                 RecognitionHistory.record(this@FloatingButtonService, "检测异常", "运行状态检查发生 ${e.javaClass.simpleName}，将继续重试")
             }
 
-            // 无论是否异常，都继续下一轮轮询；间隔取用户设置的「广告检测间隔」
+            // 自适应轮询：极速模式在目标 App 内用更密轮询压低首次观测延迟；
+            // 非目标/黑屏时放缓以省资源。lastTargetApp 由检测线程在 tryAutoSkip 中维护，
+            // 避免主线程读节点树（读屏必须在检测线程，否则阻塞 UI）。
+            val inTargetApp = config.autoSkip && lastTargetApp != null
+            val interval = when {
+                !inTargetApp -> ConfigManager.DEFAULT_IDLE_POLL_MS.toLong()
+                config.fastSkip -> ConfigManager.DEFAULT_FAST_POLL_MS.toLong()
+                else -> config.detectIntervalMs.toLong()
+            }
             if (pollingStarted && (config.autoSkip || config.floatingEnabled))
-                handler.postDelayed(this, config.detectIntervalMs.toLong())
+                handler.postDelayed(this, interval)
         }
     }
 
@@ -694,9 +707,11 @@ class FloatingButtonService : Service() {
                 lastEvidenceSummary = unavailable
                 RecognitionHistory.record(this, "识别状态", unavailable)
             }
+            lastTargetApp = null
             adGate.cancelCandidate()
             return
         }
+        lastTargetApp = target
         val start = SystemClock.uptimeMillis()
         val observation = SkipAdAccessibilityService.observeEvidence(target)
         val now = SystemClock.uptimeMillis()
