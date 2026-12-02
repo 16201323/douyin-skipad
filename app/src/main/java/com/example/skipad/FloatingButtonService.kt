@@ -622,7 +622,15 @@ class FloatingButtonService : Service() {
             return
         }
         val now = SystemClock.uptimeMillis()
-        if (!ConfigManager.get(this).isAppEnabled(pending.target) ||
+        val config = ConfigManager.get(this)
+        // 极速模式：发请求后给一个过渡宽限期。跳过成功时播放器锚点会在广告→正片切换中短暂消失，
+        // 此时 inPlayer/scope 瞬态为假，不应立刻放弃；宽限期内继续复核，确认真正离开目标 App 才中止。
+        // 保守模式维持原严格判定。
+        val fast = config.fastSkip
+        val transitionGraceMs = if (fast) 1200L else 0L
+        // 极速模式下接口没跳过时更快兜底（点击/翻页），不必干等 2 秒；保守模式维持 2 秒。
+        val fallbackDelayMs = if (fast) 600L else 2000L
+        if (!config.isAppEnabled(pending.target) ||
             ForegroundAppResolver.current(this) != pending.target) {
             RecognitionHistory.record(this, "确认中止", "目标已离开可操作窗口或被禁用，本次请求未计为成功", pending.evidence)
             pendingSkip = null
@@ -630,7 +638,7 @@ class FloatingButtonService : Service() {
             return
         }
         val observation = SkipAdAccessibilityService.observeEvidence(pending.target)
-        if (ConfigManager.get(this).adRules.snapshot().version != pending.evidence.rulesVersion ||
+        if (config.adRules.snapshot().version != pending.evidence.rulesVersion ||
             (observation != null && observation.rulesVersion != pending.evidence.rulesVersion)) {
             RecognitionHistory.record(this, "确认中止", "规则已变化，本次请求不累计确认次数", pending.evidence)
             pendingSkip = null
@@ -638,14 +646,17 @@ class FloatingButtonService : Service() {
             return
         }
         if (observation == null || !observation.inPlayer || observation.scope != pending.scope) {
-            val reason = when {
-                observation == null -> "无法重新读取广告证据"
-                !observation.inPlayer -> "播放器上下文不足或面板遮挡"
-                else -> "播放器窗口已变化"
+            if (!fast || now - pending.startedAt >= transitionGraceMs) {
+                val reason = when {
+                    observation == null -> "无法重新读取广告证据"
+                    !observation.inPlayer -> "播放器上下文不足或面板遮挡"
+                    else -> "播放器窗口已变化"
+                }
+                RecognitionHistory.record(this, "确认中止", "$reason，本次请求未计为成功", observation ?: pending.evidence)
+                pendingSkip = null
+                adGate.cancelCandidate()
             }
-            RecognitionHistory.record(this, "确认中止", "$reason，本次请求未计为成功", observation ?: pending.evidence)
-            pendingSkip = null
-            adGate.cancelCandidate()
+            // 宽限期内不中止也不调度兜底，下一轮 100ms 复核再判断。
             return
         }
         if (!canContinueSkip(pending.automatic, generation)) {
@@ -666,7 +677,7 @@ class FloatingButtonService : Service() {
             }
         } else {
             pending.clearSince = null
-            if (observation.isAd && !pending.fallbackTried && now - pending.startedAt >= 2000L) {
+            if (observation.isAd && !pending.fallbackTried && now - pending.startedAt >= fallbackDelayMs) {
                 pending.fallbackTried = true
                 val clicked = SkipAdAccessibilityService.trySkipByClick(pending.target) {
                     canContinueSkip(pending.automatic, generation)
