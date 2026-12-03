@@ -313,13 +313,15 @@ class SkipAdAccessibilityService : AccessibilityService() {
             val root = window.root
             val screen = Rect().also(root::getBoundsInScreen)
             val candidates = linkedSetOf<AccessibilityNodeInfo>()
-            val query = rules.rules.firstOrNull { it.id == expected.ruleId && it.enabled }?.query ?: return false
+            val rule = rules.rules.firstOrNull { it.id == expected.ruleId && it.enabled } ?: return false
+            val query = rule.query
             // 只沿命中提示的祖先寻找播放器，避免遍历整个应用或误滚评论/商品列表。
+            // 真机直播插播布局中「点击进入直播间」距横向 pager 约 19 层，10 层找不到翻页容器。
             val nodes = root.findAccessibilityNodeInfosByText(query).orEmpty()
             if (nodes.size > 60) return false
             for (node in nodes) {
                 var current: AccessibilityNodeInfo? = node
-                repeat(10) {
+                repeat(30) {
                     current?.let { candidates.add(it); current = it.parent }
                 }
                 if (candidates.size > 120) return false
@@ -337,7 +339,12 @@ class SkipAdAccessibilityService : AccessibilityService() {
                 val collection = node.collectionInfo
                 val vertical = (collection != null && collection.columnCount == 1 && collection.rowCount > 1) ||
                     node.className?.toString()?.contains("vertical", ignoreCase = true) == true
-                return AccessibilityNodeInfo.ACTION_SCROLL_FORWARD.takeIf { vertical && it in actions }
+                // 直播流插播嵌在横向短剧 pager 页里；仅对直播引流规则放行横向 ViewPager 的 FORWARD 翻页。
+                val horizontalPager = rule.evidence == RuleEvidence.LIVE &&
+                    node.className?.toString()?.contains("ViewPager", ignoreCase = true) == true
+                return AccessibilityNodeInfo.ACTION_SCROLL_FORWARD.takeIf {
+                    (vertical || horizontalPager) && it in actions
+                }
             }
             val candidate = candidates.firstNotNullOfOrNull { node -> action(node)?.let { node to it } } ?: return false
             // 查询期间可能发生窗口切换、规则编辑或暂停，执行前再次核对。

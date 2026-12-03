@@ -51,6 +51,26 @@ class AdLayoutRegressionTest {
         }
     }
 
+    @Test fun liveStreamInsertWithoutAccessibilityBadgeIsStillRecognized() {
+        for (pkg in packages) {
+            // 实测 41.4.0 直播流插播：「直播中」角标与 WebView 底卡（广告/讲解中）都不进入无障碍树，
+            // 可用信号只剩直播入口 CTA + 退出短剧 + 底部剧名，不得因缺角标而漏识别。
+            val root = player(pkg)
+            shadowOf(root).addChild(node(pkg, "点击进入直播间", Rect(320, 1850, 920, 2010)))
+            val observation = AdDetector.inspectFocused(root, pkg)!!
+            assertTrue("$pkg", observation.isAd)
+            assertEquals("builtin_live_entry", observation.ruleId)
+        }
+    }
+
+    @Test fun liveInsertStillRequiresTheDramaExitAnchor() {
+        val pkg = packages.first()
+        val root = node(pkg, "", Rect(0, 0, 1240, 2772))
+        shadowOf(root).addChild(node(pkg, "短剧 · 示例剧名 · 138集全 免费", Rect(35, 2630, 1010, 2750)))
+        shadowOf(root).addChild(node(pkg, "点击进入直播间", Rect(320, 1850, 920, 2010)))
+        assertFalse("缺少退出短剧锚点不能凭直播入口判广告", AdDetector.inspectFocused(root, pkg)!!.isAd)
+    }
+
     @Test fun decoratedLiveEntryIsRecognizedInsideTheSameCombinedContext() {
         val pkg = packages.first()
         val root = player(pkg)

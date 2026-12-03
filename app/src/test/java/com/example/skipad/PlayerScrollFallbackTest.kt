@@ -122,6 +122,33 @@ class PlayerScrollFallbackTest {
         assertEquals(1, ConfigManager.get(context).getTodaySkipCount())
     }
 
+    @Test fun liveStreamInsertPagesHorizontalDramaPager() {
+        // 直播流插播嵌在横向短剧 pager 页里；直播引流规则应允许 FORWARD 翻页。
+        val root = node("", Rect(0, 0, 1240, 2772))
+        pager = node("", Rect(0, 138, 1240, 2772)).apply {
+            className = "androidx.viewpager.widget.ViewPager"
+            isScrollable = true
+            collectionInfo = AccessibilityNodeInfo.CollectionInfo.obtain(1, 10, false)
+            addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+        }
+        shadowOf(pager).setOnPerformActionListener { action, _ ->
+            if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) { scrolls++; true } else false
+        }
+        shadowOf(root).addChild(pager)
+        shadowOf(pager).addChild(node("退出短剧", Rect(189, 185, 413, 262)))
+        shadowOf(pager).addChild(node("短剧 · 示例剧名", Rect(35, 2630, 1010, 2750)))
+        shadowOf(pager).addChild(node("点击进入直播间", Rect(320, 1850, 920, 2010)))
+        RootWindowShadow.root = root
+        start()
+        waitMs(1500)
+        waitMs(2500)
+        assertEquals("直播插播应使用横向 pager 翻页动作", 1, scrolls)
+        assertTrue(RecognitionHistory.load(context).any { it.kind == "兜底跳过" && it.message.contains("翻页") })
+        RootWindowShadow.root = player(false)
+        waitMs(1500)
+        assertEquals(1, ConfigManager.get(context).getTodaySkipCount())
+    }
+
     @Test fun normalVideoAndHorizontalContainersDoNotScroll() {
         start()
         waitMs(3000)

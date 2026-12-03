@@ -56,7 +56,8 @@ class EditableRulesTest {
         for (text in listOf("点击进入直播间", "直播已结束")) {
             assertTrue("短剧内直播页面应被识别: $text", AdDetector.inspectFocused(liveRoot(text), pkg)!!.isAd)
             assertFalse(AdDetector.inspectFocused(liveRoot(text, exit = false), pkg)!!.isAd)
-            assertFalse(AdDetector.inspectFocused(liveRoot(text, badge = false), pkg)!!.isAd)
+            // 「直播中」角标在 41.4.0 直播插播布局里不进入无障碍树，缺角标不应漏识别。
+            assertTrue(AdDetector.inspectFocused(liveRoot(text, badge = false), pkg)!!.isAd)
             assertFalse(AdDetector.inspectFocused(liveRoot(text, comment = true), pkg)!!.isAd)
         }
     }
