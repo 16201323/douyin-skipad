@@ -57,6 +57,7 @@ class FloatingButtonService : Service() {
         const val ACTION_RESUME_AUTO = "com.example.skipad.RESUME_AUTO"
         const val ACTION_SHOW_FLOATING = "com.example.skipad.SHOW_FLOATING"
         const val ACTION_HIDE_FLOATING = "com.example.skipad.HIDE_FLOATING"
+        const val ACTION_OPEN_ACCESSIBILITY = "com.example.skipad.OPEN_ACCESSIBILITY"
         @Volatile private var runningInstance: FloatingButtonService? = null
 
         internal fun isRunning(): Boolean = runningInstance?.pollingStarted == true
@@ -201,12 +202,16 @@ class FloatingButtonService : Service() {
         override fun run() {
             if (!pollingStarted) return
             val config = ConfigManager.get(this@FloatingButtonService)
+            checkAccessibilityHealth(config)
             try {
                 checkShouldShow()
-                val notificationState = "${config.autoSkip}:${SkipAdAccessibilityService.isRunning()}:${config.floatingEnabled}:${Settings.canDrawOverlays(this@FloatingButtonService)}"
+                // 无障碍连接状态参与通知刷新，服务断开后立即把常驻通知切到醒目提示。
+                val accessible = SkipAdAccessibilityService.isRunning()
+                val configured = accessible || SkipAdAccessibilityService.isConfigured(this@FloatingButtonService)
+                val notificationState = "${config.autoSkip}:$accessible:$configured:${config.floatingEnabled}:${Settings.canDrawOverlays(this@FloatingButtonService)}"
                 if (notificationState != lastNotificationState) {
                     RecognitionHistory.record(this@FloatingButtonService, "运行状态",
-                        "自动识别${if (config.autoSkip) "开启" else "暂停"}；无障碍${if (SkipAdAccessibilityService.isRunning()) "已连接" else "未连接"}；悬浮窗${if (config.floatingEnabled) "开启" else "关闭"}")
+                        "自动识别${if (config.autoSkip) "开启" else "暂停"}；无障碍${if (accessible) "已连接" else "未连接"}；悬浮窗${if (config.floatingEnabled) "开启" else "关闭"}")
                     if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
                         android.content.pm.PackageManager.PERMISSION_GRANTED) {
                         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, createNotification())
@@ -230,6 +235,30 @@ class FloatingButtonService : Service() {
             }
             if (pollingStarted && (config.autoSkip || config.floatingEnabled))
                 handler.postDelayed(this, interval)
+        }
+    }
+
+    // 无障碍服务被系统静默断开后，本服务与悬浮窗仍在运行，用户会误以为自动跳过正常。
+    // 只在断开时提示一次，恢复连接后重新武装。
+    private var accessibilityLostAlerted = false
+
+    private fun checkAccessibilityHealth(config: ConfigManager) {
+        if (SkipAdAccessibilityService.isRunning()) {
+            if (accessibilityLostAlerted) {
+                accessibilityLostAlerted = false
+                RecognitionHistory.record(this, "服务连接", "无障碍服务已重新连接，自动跳过恢复")
+            }
+            return
+        }
+        if (!config.autoSkip || accessibilityLostAlerted) return
+        accessibilityLostAlerted = true
+        val configured = SkipAdAccessibilityService.isConfigured(this)
+        val message = if (configured) "无障碍服务连接已断开，自动跳过暂时失效；点击通知栏可重新开启"
+            else "无障碍服务已被关闭，自动跳过暂时失效；点击通知栏可重新开启"
+        RecognitionHistory.record(this, "服务连接", message)
+        // 悬浮窗仍在，必须主动告知；否则用户会以为跳过只是“没识别到”。
+        handler.post {
+            if (pollingStarted) Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -305,8 +334,13 @@ class FloatingButtonService : Service() {
             }
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
+        val accessibilityConnected = SkipAdAccessibilityService.isRunning()
+        val accessibilityConfigured = accessibilityConnected ||
+            SkipAdAccessibilityService.isConfigured(this)
         val automaticStatus = if (!config.autoSkip) "自动跳过已暂停"
-            else if (SkipAdAccessibilityService.isRunning()) "自动跳过运行中" else "等待无障碍服务连接"
+            else if (accessibilityConnected) "自动跳过运行中"
+            else if (accessibilityConfigured) "无障碍服务已断开 · 点此重新连接"
+            else "无障碍服务未开启 · 点此开启"
         val automaticAction = PendingIntent.getService(this, 1, Intent(this, FloatingButtonService::class.java).apply {
             action = if (config.autoSkip) ACTION_PAUSE_AUTO else ACTION_RESUME_AUTO
         }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -323,7 +357,7 @@ class FloatingButtonService : Service() {
         fun controls(expanded: Boolean) = RemoteViews(packageName,
             if (expanded) R.layout.notification_expanded else R.layout.notification_compact).apply {
             setTextViewText(R.id.notification_status, if (expanded) automaticStatus
-                else if (!config.autoSkip) "已暂停" else if (SkipAdAccessibilityService.isRunning()) "自动运行" else "待连接")
+                else if (!config.autoSkip) "已暂停" else if (accessibilityConnected) "自动运行" else "无障碍断开")
             setTextViewText(R.id.notification_auto, if (config.autoSkip) "暂停识别" else "恢复识别")
             setTextViewText(R.id.notification_floating, if (showButton) "隐藏悬浮窗" else "显示悬浮窗")
             setOnClickPendingIntent(R.id.notification_auto, automaticAction)
@@ -340,7 +374,12 @@ class FloatingButtonService : Service() {
             .setStyle(NotificationCompat.DecoratedCustomViewStyle())
             .setCustomContentView(controls(false))
             .setCustomBigContentView(controls(true))
-            .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+            .setContentIntent(if (config.autoSkip && !accessibilityConnected)
+                PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).apply {
+                    action = ACTION_OPEN_ACCESSIBILITY
+                    addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            else PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setOngoing(true)

@@ -1,6 +1,8 @@
 package com.example.skipad
 
 import android.accessibilityservice.AccessibilityService
+import android.content.ComponentName
+import android.content.Context
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -8,6 +10,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import android.graphics.Rect
 import android.graphics.Region
 import android.os.Build
+import android.provider.Settings
 
 /**
  * 无障碍服务
@@ -33,6 +36,17 @@ class SkipAdAccessibilityService : AccessibilityService() {
         private var foregroundPackage: String? = null
 
         fun isRunning(): Boolean = instance != null
+
+        /**
+         * 系统授权是否仍开启。服务被系统静默断开（包更新、省电清理、系统策略）时
+         * 授权可能仍在，用它区分「从未授权」和「已授权但连接丢失」。
+         */
+        fun isConfigured(context: Context): Boolean {
+            val enabled = Settings.Secure.getString(context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+            val component = ComponentName(context, SkipAdAccessibilityService::class.java)
+            return enabled?.split(':')?.any { ComponentName.unflattenFromString(it) == component } == true
+        }
 
         /**
          * 获取当前前台应用包名

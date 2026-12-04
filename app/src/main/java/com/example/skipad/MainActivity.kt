@@ -154,6 +154,11 @@ class MainActivity : AppCompatActivity() {
             config.floatingEnabled = true
             intent.action = null
         }
+        // 无障碍断连时通知点击直达系统设置，省去用户在应用内找入口。
+        if (intent.action == FloatingButtonService.ACTION_OPEN_ACCESSIBILITY) {
+            intent.action = null
+            openAccessibilitySettings()
+        }
     }
 
     override fun onResume() {
@@ -299,11 +304,7 @@ class MainActivity : AppCompatActivity() {
      * 检测无障碍服务是否已启用
      * 通过 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES 检查
      */
-    private fun isAccessibilityServiceEnabled(): Boolean {
-        val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-        val component = android.content.ComponentName(this, SkipAdAccessibilityService::class.java)
-        return enabled?.split(':')?.any { android.content.ComponentName.unflattenFromString(it) == component } == true
-    }
+    private fun isAccessibilityServiceEnabled(): Boolean = SkipAdAccessibilityService.isConfigured(this)
 
     /**
      * 构建统计文案：今日 / 本周已跳过条数
