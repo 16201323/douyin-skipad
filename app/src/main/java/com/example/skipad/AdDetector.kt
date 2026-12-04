@@ -91,6 +91,7 @@ internal object AdDetector {
         if (root.packageName?.toString() != target) return null
         val screen = Rect().also(root::getBoundsInScreen)
         if (screen.isEmpty) return null
+        val landscape = screen.width() > screen.height()
         var episodeFound = false
         var selectionFound = false
         var dramaFound = false
@@ -99,6 +100,7 @@ internal object AdDetector {
         var pagerFound = false
         var captionAdFound = false
         var promptFound = false
+        var landscapePromptFound = false
         var badgeFound = false
         var weakBadgeFound = false
         var dramaFooterFound = false
@@ -159,7 +161,15 @@ internal object AdDetector {
                                 !negativeCaption.containsMatchIn(AdRule.captionLabel(text)) &&
                                 bounds.top >= screen.top + screen.height() * 0.55f &&
                                 bounds.height() <= screen.height() * 0.12f) { captionAdFound = true; if (captionRule == null) captionRule = rule }
-                            RuleEvidence.PROMPT -> { promptFound = true; if (promptRule == null) promptRule = rule }
+                            RuleEvidence.PROMPT -> {
+                                promptFound = true
+                                if (promptRule == null) promptRule = rule
+                                // 横屏全屏播放时广告提示在顶部胶囊里（竖屏在底部），没有竖屏的剧名/集数锚点，
+                                // 用「横屏 + 顶部小控件」作为播放器上下文，避免放宽到任意位置的提示文案。
+                                if (landscape && bounds.top <= screen.top + screen.height() * 0.30f &&
+                                    bounds.height() <= screen.height() * 0.15f &&
+                                    bounds.width() <= screen.width() * 0.6f) landscapePromptFound = true
+                            }
                             RuleEvidence.LIVE -> if (bounds.top >= screen.top + screen.height() * 0.4f &&
                                 bounds.bottom <= screen.top + screen.height() * 0.85f &&
                                 bounds.height() <= screen.height() * 0.15f) { if (liveRule == null) liveRule = rule }
@@ -201,7 +211,8 @@ internal object AdDetector {
         }?.second
         val inPlayer = !blockingPanel && (exitDramaFound || (selectionFound && (episodeFound || dramaFound)) ||
             (episodeFound && dramaFound) ||
-            (episodeFound && promptFound))
+            (episodeFound && promptFound) ||
+            landscapePromptFound)
         // 直播流插播的底卡是 WebView 容器，「广告/讲解中」标签对无障碍上报不可见，
         // 「直播中」角标也可能整体不进入无障碍树（实测 41.4.0 直播插播布局）。
         // 角标在场只作为更强证据（更短确认窗口），不再作为 liveAd 的必要条件。
@@ -246,7 +257,8 @@ internal object AdDetector {
         } else null
         return AdObservation(target, root.windowId, inPlayer, confidence,
             "$reason episode=$episodeFound selection=$selectionFound drama=$dramaFound exit=$exitDramaFound panel=$blockingPanel" +
-                " pager=$pagerFound footer=$dramaFooterFound promotionCta=$promotionCtaFound card=${promotionRule != null}",
+                " pager=$pagerFound footer=$dramaFooterFound promotionCta=$promotionCtaFound card=${promotionRule != null}" +
+                " landscape=$landscape topPrompt=$landscapePromptFound",
             matchedRule?.id, matchedRule?.name, rules.version, confirmMs)
     }
 }

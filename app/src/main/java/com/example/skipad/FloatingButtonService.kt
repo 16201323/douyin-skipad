@@ -623,8 +623,15 @@ class FloatingButtonService : Service() {
             if (!isAuto) showSkipMessage("请先打开已勾选的抖音应用")
             return
         }
-        // 不保留旧节点；发送前从当前窗口重新取得证据与作用域。
-        val actual = SkipAdAccessibilityService.observeEvidence(target)
+        // 明确广告提示（HIGH）刚由本轮扫描在同一窗口内确认。倒计时广告总共只有 3~4 秒，
+        // 发送前再跑一次全量节点扫描会把指令推迟到倒计时结束，因此仅对自动路径的 HIGH 证据
+        // 改用窗口级复核；角标/直播/推广等其余证据与手动路径仍重新读取完整节点树。
+        val trusted = expected?.takeIf {
+            isAuto && it.isAd && it.confidence == AdConfidence.HIGH &&
+                SkipAdAccessibilityService.isRunning() &&
+                SkipAdAccessibilityService.matchesVisibleWindow(target, it.windowId)
+        }
+        val actual = trusted ?: SkipAdAccessibilityService.observeEvidence(target)
         if (isAuto && (actual?.isAd != true || actual.scope != expected?.scope ||
             actual.confidence != expected.confidence || actual.ruleKey != expected.ruleKey ||
             ConfigManager.get(this).adRules.snapshot().version != actual.rulesVersion)) {
