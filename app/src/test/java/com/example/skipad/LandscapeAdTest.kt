@@ -60,17 +60,21 @@ class LandscapeAdTest {
         setBoundsInScreen(bounds)
     }
 
-    private fun landscapeRoot(prompt: String?): AccessibilityNodeInfo {
+    private fun landscapeRoot(prompt: String?, chrome: Boolean = true, card: Boolean = true): AccessibilityNodeInfo {
         val root = node("", Rect(0, 0, 2400, 1080))
-        shadowOf(root).addChild(node("退出", Rect(60, 40, 300, 120)))
-        shadowOf(root).addChild(node("反馈", Rect(2050, 55, 2160, 110)))
+        if (chrome) {
+            shadowOf(root).addChild(node("退出", Rect(60, 40, 300, 120)))
+            shadowOf(root).addChild(node("反馈", Rect(2050, 55, 2160, 110)))
+        }
         if (prompt != null) shadowOf(root).addChild(node(prompt, Rect(1480, 50, 1960, 115)))
-        // 广告卡片与底部编辑工具条只是同一页面上的其他内容，不能单独成为广告证据。
-        shadowOf(root).addChild(node("广告", Rect(1360, 745, 1420, 790)))
-        shadowOf(root).addChild(node("后海有树", Rect(1430, 740, 1650, 800)))
-        shadowOf(root).addChild(node("查看详情", Rect(1950, 745, 2100, 800)))
-        shadowOf(root).addChild(node("一键出片", Rect(100, 800, 250, 860)))
-        shadowOf(root).addChild(node("智能精修", Rect(280, 800, 430, 860)))
+        if (card) {
+            // 广告卡片与底部编辑工具条只是同一页面上的其他内容，不能单独成为广告证据。
+            shadowOf(root).addChild(node("广告", Rect(1360, 745, 1420, 790)))
+            shadowOf(root).addChild(node("后海有树", Rect(1430, 740, 1650, 800)))
+            shadowOf(root).addChild(node("查看详情", Rect(1950, 745, 2100, 800)))
+            shadowOf(root).addChild(node("一键出片", Rect(100, 800, 250, 860)))
+            shadowOf(root).addChild(node("智能精修", Rect(280, 800, 430, 860)))
+        }
         return root
     }
 
@@ -90,9 +94,9 @@ class LandscapeAdTest {
         assertEquals("builtin_continue_video", result.ruleId)
     }
 
-    @Test fun landscapePromptOutsideTopRegionCannotEstablishPlayerContext() {
-        val root = landscapeRoot(null)
-        // 与竖屏一致的底部提示位置：横屏下没有顶部胶囊特征，不应放宽上下文。
+    @Test fun landscapePromptOutsideTopRegionNeedsChromeContext() {
+        val root = landscapeRoot(null, chrome = false)
+        // 没有顶部提示，也没有「退出 + 反馈」播放器外壳：底部提示不能单独建立横屏上下文。
         shadowOf(root).addChild(node("上滑继续观看视频", Rect(950, 950, 1450, 1020)))
         val result = AdDetector.inspectFocused(root, pkg)!!
         assertFalse(result.inPlayer)
@@ -103,19 +107,51 @@ class LandscapeAdTest {
         val root = node("", Rect(0, 0, 1080, 2400))
         shadowOf(root).addChild(node("上滑继续观看视频", Rect(540, 40, 1040, 110)))
         shadowOf(root).addChild(node("退出", Rect(40, 120, 280, 200)))
+        shadowOf(root).addChild(node("反馈", Rect(960, 120, 1060, 190)))
         val result = AdDetector.inspectFocused(root, pkg)!!
         assertFalse(result.inPlayer)
         assertFalse(result.isAd)
     }
 
-    @Test fun landscapeAdCardWithoutPromptIsNotAnAd() {
+    @Test fun landscapeCardBadgeWithPlayerChromeIsRecognized() {
         val result = AdDetector.inspectFocused(landscapeRoot(null), pkg)!!
+        assertTrue("退出 + 反馈应建立横屏播放器上下文", result.inPlayer)
+        assertTrue(result.isAd)
+        assertEquals(AdConfidence.MEDIUM, result.confidence)
+        assertEquals("builtin_badge", result.ruleId)
+        assertTrue(result.reason.contains("landscapeBadge=true"))
+    }
+
+    @Test fun landscapeCardBadgeWithoutChromeIsIgnored() {
+        val result = AdDetector.inspectFocused(landscapeRoot(null, chrome = false), pkg)!!
         assertFalse(result.inPlayer)
         assertFalse(result.isAd)
     }
 
+    @Test fun landscapeMiddleBadgeKeepsTheBottomCardConstraint() {
+        val root = node("", Rect(0, 0, 2400, 1080))
+        shadowOf(root).addChild(node("退出", Rect(60, 40, 300, 120)))
+        shadowOf(root).addChild(node("反馈", Rect(2050, 55, 2160, 110)))
+        // 「广告」文案在页面中部，不在底部广告卡区域，不能当作卡片角标。
+        shadowOf(root).addChild(node("广告", Rect(1360, 420, 1420, 465)))
+        val result = AdDetector.inspectFocused(root, pkg)!!
+        assertTrue(result.inPlayer)
+        assertFalse(result.isAd)
+        assertEquals(AdConfidence.WEAK, result.confidence)
+    }
+
+    @Test fun landscapeLiveEntryWithPlayerChromeIsRecognized() {
+        val root = landscapeRoot(null)
+        shadowOf(root).addChild(node("点击进入直播间", Rect(880, 550, 1520, 650)))
+        val result = AdDetector.inspectFocused(root, pkg)!!
+        assertTrue(result.inPlayer)
+        assertTrue(result.isAd)
+        assertEquals(AdConfidence.MEDIUM, result.confidence)
+        assertEquals("builtin_live_entry", result.ruleId)
+    }
+
     @Test fun disabledLandscapeRuleStopsDetection() {
-        val root = landscapeRoot("⌃ 上滑继续观看视频")
+        val root = landscapeRoot("⌃ 上滑继续观看视频", card = false)
         val disabled = AdRuleSet.create(AdRuleSet.defaultRules.map {
             if (it.id == "builtin_continue_video") it.copy(enabled = false) else it
         })

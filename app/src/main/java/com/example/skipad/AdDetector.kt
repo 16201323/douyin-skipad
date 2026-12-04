@@ -45,7 +45,8 @@ internal object AdDetector {
             selected.addAll(root.findAccessibilityNodeInfosByViewId("$target:id/$id").orEmpty().take(20))
         }
         // 控件 ID 可跨版本保留或改名，介绍栏存在不能代替播放器上下文查询。
-        val keywords = (listOf("退出短剧", "返回并退出", "短剧", "选集", "全集", "第", "评论", "搜索") + rules.queries).distinct()
+        val keywords = (listOf("退出短剧", "返回并退出", "退出", "反馈", "短剧", "选集", "全集", "第", "评论", "搜索") +
+            rules.queries).distinct()
         for (keyword in keywords) {
             val nodes = root.findAccessibilityNodeInfosByText(keyword).orEmpty()
             if (nodes.size > 60) return null
@@ -101,7 +102,10 @@ internal object AdDetector {
         var captionAdFound = false
         var promptFound = false
         var landscapePromptFound = false
+        var landscapeExitFound = false
+        var feedbackFound = false
         var badgeFound = false
+        var landscapeBadgeFound = false
         var weakBadgeFound = false
         var dramaFooterFound = false
         var liveBadgeFound = false
@@ -145,6 +149,18 @@ internal object AdDetector {
                             bounds.height() <= screen.height() * 0.12f) {
                             if (contextLabel == "退出短剧") exitDramaFound = true else genericExitFound = true
                         }
+                        // 横屏全屏播放器没有「退出短剧」字样，顶部只有「退出/返回」和右侧「反馈」。
+                        // 两者同时成立才作为播放器上下文，不能只看其中任意一个。
+                        if (landscape && contextLabel in setOf("退出", "返回") && bounds.top >= screen.top &&
+                            bounds.bottom <= screen.top + screen.height() * 0.18f &&
+                            bounds.left <= screen.left + screen.width() * 0.4f &&
+                            bounds.width() <= screen.width() * 0.3f &&
+                            bounds.height() <= screen.height() * 0.12f) landscapeExitFound = true
+                        if (landscape && contextLabel == "反馈" && bounds.top >= screen.top &&
+                            bounds.bottom <= screen.top + screen.height() * 0.18f &&
+                            bounds.right >= screen.right - screen.width() * 0.2f &&
+                            bounds.width() <= screen.width() * 0.3f &&
+                            bounds.height() <= screen.height() * 0.12f) feedbackFound = true
                         if (text.length <= 120 && dramaTitle.containsMatchIn(text) &&
                             bounds.top >= screen.top + screen.height() * 0.8f) dramaFooterFound = true
                         val liveLabel = AdRule.normalize(text).trimStart { it in "▥·•" }
@@ -175,12 +191,17 @@ internal object AdDetector {
                                 bounds.height() <= screen.height() * 0.15f) { if (liveRule == null) liveRule = rule }
                             RuleEvidence.BADGE -> {
                                 weakBadgeFound = true
-                                // 角标必须是小控件，位于屏幕两侧，避免正文/评论里的同名文字。
+                                // 角标必须是小控件：竖屏位于屏幕两侧；横屏广告卡在页面底部，允许卡片内的小角标。
                                 val small = bounds.width() <= screen.width() * 0.30f &&
                                     bounds.height() <= screen.height() * 0.08f
                                 val edge = bounds.left <= screen.left + screen.width() * 0.20f ||
                                     bounds.right >= screen.right - screen.width() * 0.20f
-                                if (small && edge) { badgeFound = true; if (badgeRule == null) badgeRule = rule }
+                                val landscapeCardBadge = landscape && bounds.top >= screen.top + screen.height() * 0.55f
+                                if (small && (edge || landscapeCardBadge)) {
+                                    badgeFound = true
+                                    landscapeBadgeFound = landscape && !edge
+                                    if (badgeRule == null) badgeRule = rule
+                                }
                                 if (bounds.top >= screen.top + screen.height() * 0.72f &&
                                     bounds.width() <= screen.width() * 0.15f && bounds.height() <= screen.height() * 0.05f) {
                                     captionMarkers.add(Rect(bounds) to rule)
@@ -209,17 +230,21 @@ internal object AdDetector {
                 Rect.intersects(nearby, marker)
             }
         }?.second
+        val landscapeChromeContext = landscape && landscapeExitFound && feedbackFound
+        // 横屏上下文与广告证据解耦：顶部提示，或「退出/返回 + 反馈」同时出现，才认为处在播放器。
+        val landscapePlayerContext = landscape && (landscapePromptFound || landscapeChromeContext)
         val inPlayer = !blockingPanel && (exitDramaFound || (selectionFound && (episodeFound || dramaFound)) ||
             (episodeFound && dramaFound) ||
             (episodeFound && promptFound) ||
-            landscapePromptFound)
+            landscapePlayerContext)
         // 直播流插播的底卡是 WebView 容器，「广告/讲解中」标签对无障碍上报不可见，
         // 「直播中」角标也可能整体不进入无障碍树（实测 41.4.0 直播插播布局）。
         // 角标在场只作为更强证据（更短确认窗口），不再作为 liveAd 的必要条件。
-        val liveAd = liveRule != null && exitDramaFound && dramaFooterFound
+        // 横屏没有「退出短剧 + 底部剧名」，改用已成立的横屏播放器上下文。
+        val liveAd = liveRule != null && ((exitDramaFound && dramaFooterFound) || landscapePlayerContext)
         // 推广卡片广告（如豆包下载卡）常把底部剧名栏挤掉，故只要求短剧播放器入口成立 + 卡片结构模板命中，
         // 不再强依赖底部剧名与 viewpager 资源 ID；模板内部已校验可滚动播放器祖先与低位卡片几何。
-        val promotionAd = promotionRule != null && exitDramaFound
+        val promotionAd = promotionRule != null && (exitDramaFound || landscapePlayerContext)
         val matchedRule = when {
             !inPlayer -> null
             promptFound -> promptRule
@@ -239,11 +264,17 @@ internal object AdDetector {
         }
         val reason = when (confidence) {
             AdConfidence.HIGH -> "播放器锚点+明确广告提示"
-            AdConfidence.MEDIUM -> if (liveAd) if (liveBadgeFound) "短剧入口+底部剧名+直播标记+直播提示"
-                else "短剧入口+底部剧名+直播入口提示"
-                else if (promotionAd) "短剧入口+推广卡片结构+行动按钮"
-                else if (exitDramaFound && captionAdFound) "退出短剧控件+已验证底部介绍广告后缀"
-                else if (exitDramaFound && captionMarkerRule != null) "退出短剧控件+介绍栏旁广告标签" else "播放器锚点+边缘小角标"
+            AdConfidence.MEDIUM -> if (liveAd) when {
+                landscapePlayerContext && !(exitDramaFound && dramaFooterFound) ->
+                    if (liveBadgeFound) "横屏播放器+直播标记+直播提示" else "横屏播放器+直播入口提示"
+                liveBadgeFound -> "短剧入口+底部剧名+直播标记+直播提示"
+                else -> "短剧入口+底部剧名+直播入口提示"
+            } else if (promotionAd) if (landscapePlayerContext && !exitDramaFound) "横屏播放器+推广卡片结构+行动按钮"
+                else "短剧入口+推广卡片结构+行动按钮"
+            else if (exitDramaFound && captionAdFound) "退出短剧控件+已验证底部介绍广告后缀"
+            else if (exitDramaFound && captionMarkerRule != null) "退出短剧控件+介绍栏旁广告标签"
+            else if (landscapeBadgeFound) "横屏播放器+卡片广告标签"
+            else "播放器锚点+边缘小角标"
             AdConfidence.WEAK -> if (promotionCtaFound) "推广提示缺少已验证卡片结构" else "孤立角标缺少位置证据"
             AdConfidence.NONE -> if (inPlayer) "播放器内未发现广告" else "播放器上下文不足或面板遮挡"
         }
@@ -258,7 +289,8 @@ internal object AdDetector {
         return AdObservation(target, root.windowId, inPlayer, confidence,
             "$reason episode=$episodeFound selection=$selectionFound drama=$dramaFound exit=$exitDramaFound panel=$blockingPanel" +
                 " pager=$pagerFound footer=$dramaFooterFound promotionCta=$promotionCtaFound card=${promotionRule != null}" +
-                " landscape=$landscape topPrompt=$landscapePromptFound",
+                " landscape=$landscape topPrompt=$landscapePromptFound chrome=$landscapeChromeContext" +
+                " exitL=$landscapeExitFound feedback=$feedbackFound landscapeBadge=$landscapeBadgeFound",
             matchedRule?.id, matchedRule?.name, rules.version, confirmMs)
     }
 }
