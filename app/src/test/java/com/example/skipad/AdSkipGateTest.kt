@@ -80,11 +80,39 @@ class AdSkipGateTest {
         assertFalse(gate.evaluate(ad(window = 2), 1320).send)
     }
 
-    @Test fun nonPlayerPageCannotRearmAnAd() {
+    @Test fun nonPlayerClearRearmsNextAdAfterStableDisappearance() {
+        // 横屏全屏播放会隐藏播放器外壳，inPlayer 瞬态为假；但广告证据已稳定消失（NONE），
+        // 同包去重锁必须释放，否则首跳过后下一条广告被永久抑制（重启后才能再跳一次）。
         val gate = AdSkipGate()
         gate.markSent(ad(), 0)
         gate.evaluate(clear().copy(inPlayer = false), 200)
-        gate.evaluate(clear().copy(inPlayer = false), 2000)
+        gate.evaluate(clear().copy(inPlayer = false), 1100) // 800ms 稳定消失 → 解锁
+        assertFalse(gate.evaluate(ad(), 1200).send)         // 仍在 HIGH 确认窗口
+        assertTrue(gate.evaluate(ad(), 1320).send)          // 确认完成，下一条广告可跳
+    }
+
+    @Test fun uncertainNonPlayerEvidenceDoesNotRearm() {
+        // 不确定（WEAK）证据不能确认广告消失，不能解锁，避免瞬态误判连跳。
+        val gate = AdSkipGate()
+        gate.markSent(ad(), 0)
+        gate.evaluate(ad(level = AdConfidence.WEAK).copy(inPlayer = false), 200)
+        gate.evaluate(ad(level = AdConfidence.WEAK).copy(inPlayer = false), 2000)
+        assertFalse(gate.evaluate(ad(), 3000).send)
+    }
+
+    @Test fun foreignPackageClearDoesNotReleaseLockedPackage() {
+        val gate = AdSkipGate()
+        gate.markSent(ad(), 0)
+        gate.evaluate(clear().copy(packageName = "other"), 200)
+        gate.evaluate(clear().copy(packageName = "other"), 2000)
+        assertFalse(gate.evaluate(ad(), 3000).send)
+    }
+
+    @Test fun unknownNullObservationDoesNotRearm() {
+        val gate = AdSkipGate()
+        gate.markSent(ad(), 0)
+        gate.evaluate(null, 200)
+        gate.evaluate(null, 2000)
         assertFalse(gate.evaluate(ad(), 3000).send)
     }
 }

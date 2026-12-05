@@ -17,14 +17,18 @@ internal class AdSkipGate {
     }
 
     fun evaluate(observation: AdObservation?, now: Long): Decision {
-        if (observation == null || !observation.inPlayer) {
+        // 未知页面（无法观测）只取消候选，不解除已执行锁：无法确认广告是否真的消失。
+        if (observation == null) {
             cancelCandidate()
             return Decision()
         }
         val pkg = observation.packageName
+        // 广告已消失（无任何广告证据）：即使当前读不到播放器上下文，也推进同包解锁计时。
+        // 横屏全屏播放会自动隐藏顶部「退出/反馈」外壳，inPlayer 瞬态为假；若仍要求 inPlayer
+        // 为真才解锁，首跳过后去重锁永不释放，下一条广告会被永久抑制（表现为重启后只能跳一次）。
+        // 其他应用/窗口的无广告状态不解除这个包的锁。
         if (observation.confidence == AdConfidence.NONE) {
             candidate = null
-            // 其他应用/窗口的无广告状态不解除这个包的锁。
             clearSince.keys.retainAll(setOf(pkg))
             if (pkg in attemptedPackages) {
                 val previous = clearSince[pkg]
@@ -35,6 +39,11 @@ internal class AdSkipGate {
                 attemptedPackages.remove(pkg)
                 clearSince.remove(pkg)
             }
+            return Decision()
+        }
+        // 仍有广告证据但不在已确认播放器内：不确认、不解锁，保持去重锁，避免误判页面触发连跳。
+        if (!observation.inPlayer) {
+            candidate = null
             return Decision()
         }
         clearSince.clear()

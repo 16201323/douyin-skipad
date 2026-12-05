@@ -182,6 +182,51 @@ class LandscapeAdTest {
         assertTrue(migrated.none { it.enabled })
     }
 
+    private fun liveWatchRoot(footer: Boolean = true, cta: String? = "点击观看直播"): AccessibilityNodeInfo {
+        val root = node("", Rect(0, 0, 2400, 1080))
+        // 左上「返回并退出」+ 底部剧名栏是横屏短剧播放器的稳定上下文（没有竖屏的「退出短剧」锚点）。
+        shadowOf(root).addChild(node("返回并退出", Rect(60, 40, 300, 120)))
+        if (footer) shadowOf(root).addChild(node("短剧 · 我靠现代美食在古代", Rect(200, 950, 1500, 1030)))
+        if (cta != null) shadowOf(root).addChild(node(cta, Rect(760, 640, 1640, 740)))
+        return root
+    }
+
+    @Test fun landscapeLiveWatchCtaWithDramaFooterIsRecognized() {
+        val result = AdDetector.inspectFocused(liveWatchRoot(), pkg)!!
+        assertTrue("返回并退出 + 底部剧名应建立横屏短剧播放器上下文", result.inPlayer)
+        assertTrue(result.isAd)
+        assertEquals(AdConfidence.MEDIUM, result.confidence)
+        assertEquals("builtin_live_watch", result.ruleId)
+    }
+
+    @Test fun landscapeLiveWatchCtaWithoutDramaFooterIsIgnored() {
+        // 缺少底部剧名栏，只剩孤立行动按钮，不能建立播放器上下文，避免普通横屏页面误判。
+        val result = AdDetector.inspectFocused(liveWatchRoot(footer = false), pkg)!!
+        assertFalse(result.inPlayer)
+        assertFalse(result.isAd)
+    }
+
+    @Test fun landscapeDramaFooterWithoutCtaIsNotAnAd() {
+        // 正常横屏短剧页有「返回并退出 + 底部剧名」但没有直播/广告行动按钮时，不应识别为广告。
+        val result = AdDetector.inspectFocused(liveWatchRoot(cta = null), pkg)!!
+        assertTrue(result.inPlayer)
+        assertFalse(result.isAd)
+        assertEquals(AdConfidence.NONE, result.confidence)
+    }
+
+    @Test fun liveWatchRuleMigratesOnceWithoutResurrectingDeletion() {
+        val prefs = context.getSharedPreferences("skip_ad_config", Context.MODE_PRIVATE)
+        val legacy = AdRuleSet.defaultRules.filterNot { it.id == "builtin_live_watch" }
+        prefs.edit().putString("ad_rules_v1", AdRuleStore.encode(legacy))
+            .putBoolean("landscape_rules_migrated_v1", true).commit()
+
+        val migrated = AdRuleStore(context).snapshot().rules
+        assertTrue(migrated.any { it.id == "builtin_live_watch" })
+
+        AdRuleStore(context).save(migrated.filterNot { it.id == "builtin_live_watch" })
+        assertTrue(AdRuleStore(context).snapshot().rules.none { it.id == "builtin_live_watch" })
+    }
+
     @Test fun landscapePromptTriggersAutomaticMediaSkipInFastMode() {
         val reader = Robolectric.buildService(SkipAdAccessibilityService::class.java).create().get()
         reader.javaClass.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(reader)

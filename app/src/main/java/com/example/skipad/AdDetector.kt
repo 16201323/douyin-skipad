@@ -231,8 +231,12 @@ internal object AdDetector {
             }
         }?.second
         val landscapeChromeContext = landscape && landscapeExitFound && feedbackFound
-        // 横屏上下文与广告证据解耦：顶部提示，或「退出/返回 + 反馈」同时出现，才认为处在播放器。
-        val landscapePlayerContext = landscape && (landscapePromptFound || landscapeChromeContext)
+        // 横屏短剧页常把「返回并退出」放在左上、底部剧名栏放在下方，没有竖屏的「退出短剧」锚点；
+        // 两者同时出现即可认为处于短剧播放器，供直播引流/推广卡片等横屏广告证据共用上下文。
+        val landscapeDramaContext = landscape && genericExitFound && dramaFooterFound
+        // 横屏上下文与广告证据解耦：顶部提示，或「退出/返回 + 反馈」，或「返回并退出 + 底部剧名」，
+        // 才认为处在播放器。
+        val landscapePlayerContext = landscape && (landscapePromptFound || landscapeChromeContext || landscapeDramaContext)
         val inPlayer = !blockingPanel && (exitDramaFound || (selectionFound && (episodeFound || dramaFound)) ||
             (episodeFound && dramaFound) ||
             (episodeFound && promptFound) ||

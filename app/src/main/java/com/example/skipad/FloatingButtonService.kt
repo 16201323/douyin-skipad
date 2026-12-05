@@ -702,7 +702,11 @@ class FloatingButtonService : Service() {
             adGate.cancelCandidate()
             return
         }
-        if (observation == null || !observation.inPlayer || observation.scope != pending.scope) {
+        // 无法观测（未知页面）才中止；广告证据已消失（NONE）时，即使横屏播放器外壳隐藏导致
+        // inPlayer 瞬态为假或窗口已切换，也继续走「确认广告消失」流程，让去重锁随稳定消失释放，
+        // 否则首跳过后锁永不释放、下一条广告被永久抑制。仍显示广告但上下文缺失/窗口变化时保持保守中止。
+        val adGone = observation?.confidence == AdConfidence.NONE
+        if (observation == null || (!adGone && (!observation.inPlayer || observation.scope != pending.scope))) {
             if (!fast || now - pending.startedAt >= transitionGraceMs) {
                 val reason = when {
                     observation == null -> "无法重新读取广告证据"
