@@ -48,7 +48,12 @@ jobs:
           test -x "$sdkmanager_path"
           "$sdkmanager_path" 'platforms;android-34' 'build-tools;34.0.0'
       - name: Test, lint and build signed APK
-        run: gradle --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+        run: |
+          # Maven Central 偶发 429 限流会让 Robolectric 下载 android-all 失败；这类瞬时错误重试一次。
+          gradle --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleRelease || {
+            echo "::warning::首次构建失败，重试一次（仅应对依赖下载瞬时错误）"
+            gradle --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+          }
       - name: Check release tooling compatibility
         shell: pwsh
         run: ./scripts/Test-ReleaseTools.ps1
