@@ -80,9 +80,11 @@ internal class AdRuleSet(val rules: List<AdRule>, val version: String) {
             AdRule("builtin_swipe", "上滑倒计时", "{秒}秒后可继续上滑看剧", RuleMode.COUNTDOWN),
             AdRule("builtin_continue", "上滑继续观看短剧", "上滑继续观看短剧"),
             AdRule("builtin_continue_short", "上滑继续看短剧", "上滑继续看短剧"),
+            AdRule("builtin_continue_collection", "上滑继续观看合集", "上滑继续观看合集"),
             AdRule("builtin_continue_video", "横屏上滑继续观看", "上滑继续观看视频"),
             AdRule("builtin_unlock_next", "横屏解锁下一集倒计时", "{秒}秒后可上滑解锁下一集", RuleMode.COUNTDOWN),
             AdRule("builtin_wait", "倒计时结束提示", "倒计时结束后可滑动"),
+            AdRule("builtin_wait_continue", "倒计时结束继续提示", "倒计时结束后可继续滑动"),
             AdRule("builtin_caption", "介绍末尾广告", "广告", RuleMode.SUFFIX, RuleEvidence.CAPTION),
             AdRule("builtin_live_entry", "短剧内直播入口", "点击进入直播间", evidence = RuleEvidence.LIVE),
             AdRule("builtin_live_end", "短剧内直播结束", "直播已结束", evidence = RuleEvidence.LIVE),
@@ -182,6 +184,23 @@ internal class AdRuleStore(context: Context) {
                 if (raw != null) putString("ad_rules_v1", raw)
             }.apply()
         }
+        if (!prefs.getBoolean(COLLECTION_RULES_MIGRATED, false)) {
+            // 一次性追加抖音“合集”改版后的短剧入口与提示文案；与既有迁移一致，
+            // 保留用户编辑、关闭状态、刻意清空与容量上限，不复活已删除规则。
+            if (raw != null && rules.isNotEmpty() && rules.size < MAX_RULES) {
+                val anyEnabled = rules.any { it.enabled }
+                for (builtin in AdRuleSet.defaultRules) {
+                    if (builtin.id in COLLECTION_RULE_IDS &&
+                        rules.none { it.id == builtin.id } && rules.size < MAX_RULES) {
+                        rules = rules + builtin.copy(enabled = anyEnabled)
+                    }
+                }
+                raw = encode(rules)
+            }
+            prefs.edit().putBoolean(COLLECTION_RULES_MIGRATED, true).apply {
+                if (raw != null) putString("ad_rules_v1", raw)
+            }.apply()
+        }
         return AdRuleSet.create(rules).also { cachedRaw = raw; cached = it }
     }
 
@@ -191,7 +210,8 @@ internal class AdRuleStore(context: Context) {
         rules.forEach { require(it.validationError() == null) { it.validationError()!! } }
         prefs.edit().putString("ad_rules_v1", encode(rules))
             .putBoolean(PROMOTION_MIGRATED, true).putBoolean(PROMO_CTA_MIGRATED, true)
-            .putBoolean(LANDSCAPE_RULES_MIGRATED, true).putBoolean(LIVE_WATCH_MIGRATED, true).apply()
+            .putBoolean(LANDSCAPE_RULES_MIGRATED, true).putBoolean(LIVE_WATCH_MIGRATED, true)
+            .putBoolean(COLLECTION_RULES_MIGRATED, true).apply()
         cached = null
     }
 
@@ -201,9 +221,11 @@ internal class AdRuleStore(context: Context) {
         private const val PROMOTION_MIGRATED = "promotion_card_rules_migrated_v1"
         private const val PROMO_CTA_MIGRATED = "promo_cta_rules_migrated_v1"
         private const val LANDSCAPE_RULES_MIGRATED = "landscape_rules_migrated_v1"
+        private const val COLLECTION_RULES_MIGRATED = "collection_rules_migrated_v1"
         private val LANDSCAPE_RULE_IDS = setOf("builtin_continue_video", "builtin_unlock_next")
         private const val LIVE_WATCH_MIGRATED = "live_watch_rule_migrated_v1"
         private val LIVE_WATCH_RULE_IDS = setOf("builtin_live_watch")
+        private val COLLECTION_RULE_IDS = setOf("builtin_continue_collection", "builtin_wait_continue")
         const val MAX_RULES = 24
         fun encode(rules: List<AdRule>): String = JSONArray().apply {
             rules.forEach { rule -> put(JSONObject().put("id", rule.id).put("name", rule.name)

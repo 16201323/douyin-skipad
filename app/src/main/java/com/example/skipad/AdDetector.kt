@@ -45,7 +45,7 @@ internal object AdDetector {
             selected.addAll(root.findAccessibilityNodeInfosByViewId("$target:id/$id").orEmpty().take(20))
         }
         // 控件 ID 可跨版本保留或改名，介绍栏存在不能代替播放器上下文查询。
-        val keywords = (listOf("退出短剧", "返回并退出", "退出", "反馈", "短剧", "选集", "全集", "第", "评论", "搜索") +
+        val keywords = (listOf("退出短剧", "退出合集", "返回并退出", "退出", "反馈", "短剧", "合集", "选集", "全集", "第", "评论", "搜索") +
             rules.queries).distinct()
         for (keyword in keywords) {
             val nodes = root.findAccessibilityNodeInfosByText(keyword).orEmpty()
@@ -142,12 +142,15 @@ internal object AdDetector {
                         if (text == "选集" || text == "全集") selectionFound = true
                         if (text == "短剧" || text == "短剧播放器" ||
                             (text.length <= 120 && dramaTitle.containsMatchIn(text))) dramaFound = true
-                        if (contextLabel in setOf("退出短剧", "返回并退出") && bounds.top >= screen.top &&
+                        // 抖音把短剧播放器改版为“合集”，顶部入口由“退出短剧”改成“退出合集”，
+                        // 底部也不再有“短剧·剧名”栏，故“退出合集”与“退出短剧”同级直作为播放器锚点，
+                        // 仍受同一套顶部几何约束，避免正文/评论里的同名文字建立伪上下文。
+                        if (contextLabel in setOf("退出短剧", "退出合集", "返回并退出") && bounds.top >= screen.top &&
                             bounds.bottom <= screen.top + screen.height() * 0.18f &&
                             bounds.left <= screen.left + screen.width() * 0.5f &&
                             bounds.width() <= screen.width() * 0.6f &&
                             bounds.height() <= screen.height() * 0.12f) {
-                            if (contextLabel == "退出短剧") exitDramaFound = true else genericExitFound = true
+                            if (contextLabel in setOf("退出短剧", "退出合集")) exitDramaFound = true else genericExitFound = true
                         }
                         // 横屏全屏播放器没有「退出短剧」字样，顶部只有「退出/返回」和右侧「反馈」。
                         // 两者同时成立才作为播放器上下文，不能只看其中任意一个。
