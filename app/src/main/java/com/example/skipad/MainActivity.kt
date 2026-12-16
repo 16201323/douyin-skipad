@@ -163,6 +163,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        appSelector?.let { renderAppSelector(it, config.refreshTargetApps(force = true)) }
         AppUpdateScheduler.onAppOpened(this)
         // 从抖音自动跳过后返回本页，刷新统计数字（今日/本周可能已增加）
         refreshStatsView()
@@ -437,7 +438,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildHome(parent: LinearLayout) {
-        heading(parent, "运行概览", "进入抖音，自动识别支持的广告。")
+        heading(parent, "运行概览", "打开已勾选的目标应用，自动识别支持的广告。")
         val hero = ui.card(ui.hero)
         val top = ui.row()
         statusBadge = ui.badge("尚未启动", false)
@@ -604,7 +605,7 @@ class MainActivity : AppCompatActivity() {
         appearance.addView(choices)
         parent.addView(appearance)
         val apps = ui.card()
-        cardTitle(apps, "目标应用", "只对你选择的应用发送跳过请求。")
+        cardTitle(apps, "目标应用", "红果应用默认开启，广告可上滑后才会跳过。")
         apps.addView(createAppSelector())
         parent.addView(apps)
 
@@ -1105,12 +1106,19 @@ class MainActivity : AppCompatActivity() {
     /**
      * 创建 App 选择器
      */
-    private fun createAppSelector(): View {
-        val container = ui.column()
-        for ((index, app) in config.allSupportedApps.withIndex()) {
+    private var appSelector: LinearLayout? = null
+
+    private fun createAppSelector(): View = ui.column().also {
+        appSelector = it
+        renderAppSelector(it, config.refreshTargetApps())
+    }
+
+    private fun renderAppSelector(container: LinearLayout, apps: List<Pair<String, String>>) {
+        container.removeAllViews()
+        for ((index, app) in apps.withIndex()) {
             val (name, pkg) = app
             val row = ui.row().apply { minimumHeight = ui.dp(62) }
-            val icon = ui.label(if (index == 0) "抖" else "速", 16f, ui.accent, true).apply {
+            val icon = ui.label(if (name.startsWith("红果")) "红" else if (index == 0) "抖" else "速", 16f, ui.accent, true).apply {
                 gravity = Gravity.CENTER; background = ui.rounded(ui.accentSoft, 13)
             }
             row.addView(icon, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)).apply { marginEnd = ui.dp(12) })
@@ -1120,15 +1128,12 @@ class MainActivity : AppCompatActivity() {
                 contentDescription = "启用$name"
                 minimumHeight = ui.dp(48)
                 setOnCheckedChangeListener { _, checked ->
-                    val current = config.getEnabledApps().toMutableSet()
-                    if (checked) current.add(pkg) else current.remove(pkg)
-                    config.setEnabledApps(current)
+                    config.setAppEnabled(pkg, checked)
                 }
             })
             container.addView(row)
-            if (index < config.allSupportedApps.lastIndex) container.addView(ui.divider())
+            if (index < apps.lastIndex) container.addView(ui.divider())
         }
-        return container
     }
 
     // ===== 权限相关 =====

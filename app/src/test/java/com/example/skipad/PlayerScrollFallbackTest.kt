@@ -26,7 +26,7 @@ import java.time.Duration
 @Config(sdk = [28], shadows = [RootWindowShadow::class, QueryNodeShadow::class])
 class PlayerScrollFallbackTest {
     private val context: Context get() = RuntimeEnvironment.getApplication()
-    private val pkg = "com.ss.android.ugc.aweme"
+    private var pkg = "com.ss.android.ugc.aweme"
     private var controller: ServiceController<FloatingButtonService>? = null
     private var scrolls = 0
     private lateinit var pager: AccessibilityNodeInfo
@@ -83,6 +83,20 @@ class PlayerScrollFallbackTest {
         shadowOf(Looper.getMainLooper()).idle()
     }
     private fun waitMs(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+
+    @Test fun hongguoScrollsOnceOnlyAfterCountdownEndsEvenWithActiveMediaSession() {
+        pkg = "com.phoenix.read"
+        RootWindowShadow.root = player(true)
+        shadowOf(pager).addChild(node("3秒后可继续上滑看剧", Rect(405, 2470, 850, 2540)))
+        start(media = true)
+        waitMs(1600)
+        assertEquals(0, scrolls)
+        RootWindowShadow.root = player(true)
+        waitMs(1600)
+        assertEquals(1, scrolls)
+        waitMs(6500)
+        assertEquals(1, scrolls)
+    }
 
     @Test fun missingMediaSessionUsesPlayerActionOnceAndWaitsForConfirmation() {
         RootWindowShadow.root = player(true)

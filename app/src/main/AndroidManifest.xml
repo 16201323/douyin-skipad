@@ -31,6 +31,13 @@
     <queries>
         <package android:name="com.ss.android.ugc.aweme" />
         <package android:name="com.ss.android.ugc.aweme.lite" />
+        <!-- 红果免费漫剧：Android 11+ 包可见性声明，确保能查询/解析该应用窗口 -->
+        <package android:name="com.kylin.read" />
+        <package android:name="com.phoenix.read" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
     <application
         android:allowBackup="true"
@@ -99,9 +106,7 @@
 
         <!--
           无障碍服务：广告跳过的通用方案
-          对不响应 MediaSession.skipToNext() 的 App（如红果免费漫剧），
-          通过查找界面上的"跳过"按钮并点击来跳过广告。
-          同时可作为 MediaSession 方式失败时的回退方案。
+          红果在广告允许上滑后通过无障碍翻页；抖音也可使用无障碍兜底。
         -->
         <service
             android:name=".SkipAdAccessibilityService"

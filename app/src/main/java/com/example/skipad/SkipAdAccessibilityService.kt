@@ -3,6 +3,8 @@ package com.example.skipad
 import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Context
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -89,7 +91,7 @@ class SkipAdAccessibilityService : AccessibilityService() {
             return svc.clickSkipButton(targetPackage, canProceed)
         }
 
-        /** 仅操作提供纵向滚动语义的当前播放器，不向屏幕派发坐标手势。 */
+        /** 红果优先使用播放器的纵向滚动动作，必要时在可见的前台窗口内上滑。 */
         internal fun trySkipByScroll(targetPackage: String, expected: AdObservation, canProceed: () -> Boolean): Boolean =
             instance?.scrollAdPlayer(targetPackage, expected, canProceed) == true
 
@@ -182,7 +184,7 @@ class SkipAdAccessibilityService : AccessibilityService() {
             val window = resolveTargetWindow() ?: return null
             if (window.root.packageName?.toString() != target) return null
             AdDetector.inspectFocused(window.root, target, config.adRules.snapshot(),
-                fastConfirm = config.fastSkip)?.copy(windowId = window.windowId)
+                fastConfirm = config.fastSkip, hongguo = config.isHongguoApp(target))?.copy(windowId = window.windowId)
         } catch (e: Exception) {
             Log.e(TAG, "读取广告证据失败", e)
             RecognitionHistory.record(this, "读取失败", "无法读取广告证据：${e.javaClass.simpleName}", packageName = target)
@@ -318,12 +320,15 @@ class SkipAdAccessibilityService : AccessibilityService() {
     }
 
     private fun scrollAdPlayer(target: String, expected: AdObservation, canProceed: () -> Boolean): Boolean {
-        if (!expected.isAd || expected.packageName != target || !canProceed()) return false
+        if (expected.packageName != target || !canProceed() || !expected.isAd) return false
         return try {
-            val rules = ConfigManager.get(this).adRules.snapshot()
-            if (rules.version != expected.rulesVersion || !ConfigManager.get(this).isAppEnabled(target)) return false
+            val config = ConfigManager.get(this)
+            val rules = config.adRules.snapshot()
+            val hongguo = config.isHongguoApp(target)
+            if (!config.isAppEnabled(target)) return false
             val window = resolveTargetWindow() ?: return false
-            if (window.windowId != expected.windowId || window.root.packageName?.toString() != target) return false
+            if (window.root.packageName?.toString() != target) return false
+            if (window.windowId != expected.windowId || rules.version != expected.rulesVersion) return false
             val root = window.root
             val screen = Rect().also(root::getBoundsInScreen)
             val candidates = linkedSetOf<AccessibilityNodeInfo>()
@@ -360,16 +365,47 @@ class SkipAdAccessibilityService : AccessibilityService() {
                     (vertical || horizontalPager) && it in actions
                 }
             }
-            val candidate = candidates.firstNotNullOfOrNull { node -> action(node)?.let { node to it } } ?: return false
-            // 查询期间可能发生窗口切换、规则编辑或暂停，执行前再次核对。
-            val actual = readEvidence(target) ?: return false
-            if (!actual.isAd || actual.scope != expected.scope || actual.ruleKey != expected.ruleKey ||
-                actual.confidence != expected.confidence || !canProceed()) return false
-            candidate.first.performAction(candidate.second)
+            val candidate = candidates.firstNotNullOfOrNull { node -> action(node)?.let { node to it } }
+            if (candidate == null && !hongguo) return false
+            val latestWindow = resolveTargetWindow() ?: return false
+            if (latestWindow.windowId != expected.windowId || latestWindow.root.packageName?.toString() != target) return false
+            val actual = AdDetector.inspectFocused(latestWindow.root, target, config.adRules.snapshot(), hongguo)
+                ?: return false
+            if (!actual.isAd || actual.ruleKey != expected.ruleKey || actual.confidence != expected.confidence ||
+                !canProceed() || !config.isAppEnabled(target) || !matchesVisibleWindow(target, expected.windowId)) return false
+            if (candidate != null) {
+                if (candidate.first.performAction(candidate.second)) return true
+            }
+            if (!hongguo || !canProceed() || !config.isAppEnabled(target)) return false
+            val gestureWindow = resolveTargetWindow() ?: return false
+            if (gestureWindow.windowId != expected.windowId || gestureWindow.root.packageName?.toString() != target) return false
+            if (candidate != null) {
+                val refreshed = AdDetector.inspectFocused(gestureWindow.root, target, config.adRules.snapshot(), hongguo = true)
+                if (refreshed?.isAd != true || refreshed.ruleKey != expected.ruleKey) return false
+            }
+            if (!canProceed() || !config.isAppEnabled(target)) return false
+            swipeHongguoWindow(gestureWindow)
         } catch (e: Exception) {
             Log.w(TAG, "播放器翻页未执行：${e.javaClass.simpleName}")
             false
         }
+    }
+
+    private fun swipeHongguoWindow(window: TargetWindow): Boolean {
+        val frame = window.frame ?: return false
+        if (!frame.active || !frame.focused) return false
+        val screen = Rect().also(window.root::getBoundsInScreen)
+        if (!screen.intersect(frame.bounds) || !screen.intersect(window.viewport) || screen.height() < 100) return false
+        val x = screen.centerX()
+        val fromY = screen.top + screen.height() * 3 / 4
+        val toY = screen.top + screen.height() / 3
+        val pathBounds = Rect(x - 1, toY, x + 2, fromY + 1)
+        if (VisibleWindowPolicy.exposedArea(frame.copy(bounds = pathBounds), window.frames, window.viewport) !=
+            pathBounds.width().toLong() * pathBounds.height()) return false
+        val path = Path().apply { moveTo(x.toFloat(), fromY.toFloat()); lineTo(x.toFloat(), toY.toFloat()) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 250L)).build()
+        return dispatchGesture(gesture, null, null)
     }
 
     /**

@@ -1,6 +1,10 @@
 package com.example.skipad
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
+import android.content.pm.ResolveInfo
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import org.junit.Assert.*
@@ -15,6 +19,26 @@ import org.robolectric.annotation.Config
 @Config(sdk = [28], shadows = [QueryNodeShadow::class])
 class TargetCompatibilityTest {
     private val packages = listOf("com.ss.android.ugc.aweme", "com.ss.android.ugc.aweme.lite")
+    private val allExpectedEnabled = setOf(
+        "com.ss.android.ugc.aweme", "com.ss.android.ugc.aweme.lite", "com.kylin.read", "com.phoenix.read")
+
+    @Test fun hongguoWaitsForPositiveSwipePromptAndRejectsAnOverlappingCountdown() {
+        for (pkg in listOf("com.kylin.read", "com.phoenix.read")) {
+            fun screen(vararg prompts: String): AdObservation {
+                val root = node(pkg, "", Rect(0, 0, 1000, 2000))
+                shadowOf(root).addChild(node(pkg, "广告", Rect(850, 80, 950, 130)))
+                for ((i, prompt) in prompts.withIndex()) {
+                    shadowOf(root).addChild(node(pkg, prompt, Rect(200, 1600 + i * 80, 800, 1660 + i * 80)))
+                }
+                return AdDetector.inspectFocused(root, pkg)!!
+            }
+            assertFalse(screen("5 秒后可继续上滑看剧").isAd)
+            assertFalse(screen("上滑继续观看短剧", "倒计时 3 秒").isAd)
+            assertFalse(screen("上滑继续观看短剧", "看完广告解锁下一集").isAd)
+            assertFalse(screen().isAd)
+            assertTrue(screen("上滑继续观看短剧").isAd)
+        }
+    }
 
     private fun node(pkg: String, text: String, bounds: Rect, id: String? = null) = AccessibilityNodeInfo.obtain().apply {
         packageName = pkg
@@ -54,6 +78,34 @@ class TargetCompatibilityTest {
         val context = RuntimeEnvironment.getApplication()
         ConfigManager::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
         context.getSharedPreferences("skip_ad_config", Context.MODE_PRIVATE).edit().clear().commit()
-        assertEquals(packages.toSet(), ConfigManager.get(context).getEnabledApps())
+        assertEquals(allExpectedEnabled, ConfigManager.get(context).getEnabledApps())
+    }
+
+    @Test fun installedHongguoAppsDefaultOnWithoutResettingExistingChoices() {
+        val context = RuntimeEnvironment.getApplication()
+        ConfigManager::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
+        context.getSharedPreferences("skip_ad_config", Context.MODE_PRIVATE).edit().clear()
+            .putString("enabled_apps", "com.ss.android.ugc.aweme").commit()
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        for ((pkg, label) in listOf("example.future" to "红果测试版", "example.other" to "其他红果")) {
+            shadowOf(context.packageManager).addResolveInfoForIntent(launcher, ResolveInfo().apply {
+                activityInfo = ActivityInfo().apply {
+                    packageName = pkg
+                    this.name = "Launcher"
+                    applicationInfo = ApplicationInfo().apply {
+                        packageName = pkg
+                        nonLocalizedLabel = label
+                    }
+                }
+            })
+        }
+        val config = ConfigManager.get(context)
+        assertTrue(config.isAppEnabled("example.future"))
+        assertTrue(config.isAppEnabled("com.phoenix.read"))
+        assertFalse(config.isAppEnabled("example.other"))
+        assertFalse(config.isAppEnabled("com.ss.android.ugc.aweme.lite"))
+        assertFalse(config.isAppEnabled("com.kylin.read"))
+        config.setEnabledApps(config.getEnabledApps() - "example.future")
+        assertFalse(config.isAppEnabled("example.future"))
     }
 }

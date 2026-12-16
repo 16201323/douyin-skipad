@@ -620,7 +620,7 @@ class FloatingButtonService : Service() {
             (isAuto && !ConfigManager.get(this).autoSkip)) return
         val generation = interactionGeneration.get()
         if (target == null || !ConfigManager.get(this).isAppEnabled(target)) {
-            if (!isAuto) showSkipMessage("请先打开已勾选的抖音应用")
+            if (!isAuto) showSkipMessage("请先打开已勾选的目标应用")
             return
         }
         // 明确广告提示（HIGH）刚由本轮扫描在同一窗口内确认。倒计时广告总共只有 3~4 秒，
@@ -644,18 +644,35 @@ class FloatingButtonService : Service() {
             return
         }
         val now = SystemClock.uptimeMillis()
-        val result = MediaControlService.skipDouyinAd(this, target) {
-            canContinueSkip(isAuto, generation) && (!isAuto ||
-                (ConfigManager.get(this).adRules.snapshot().version == actual?.rulesVersion &&
-                    SkipAdAccessibilityService.matchesVisibleWindow(target, actual.windowId)))
-        }
-        val scrolled = result == MediaControlService.Companion.SkipResult.FAILED && actual?.isAd == true &&
-            SkipAdAccessibilityService.trySkipByScroll(target, actual) { canContinueSkip(isAuto, generation) }
-        if (result == MediaControlService.Companion.SkipResult.FAILED && !scrolled) {
-            RecognitionHistory.record(this, "发送失败", "未找到可用的媒体会话或广告跳过按钮", actual, target)
-            adGate.markFailed(now)
-            if (!isAuto) showSkipMessage("未找到可用的播放会话或跳过按钮")
-            return
+        val hongguo = ConfigManager.get(this).isHongguoApp(target)
+        val result: MediaControlService.Companion.SkipResult
+        val scrolled: Boolean
+        if (hongguo) {
+            result = MediaControlService.Companion.SkipResult.FAILED
+            if (actual?.isAd != true) {
+                if (!isAuto) showSkipMessage("当前没有可上滑的红果广告")
+                return
+            }
+            scrolled = SkipAdAccessibilityService.trySkipByScroll(target, actual) { canContinueSkip(isAuto, generation) }
+            if (!scrolled) {
+                RecognitionHistory.record(this, "翻页未执行", "未能在当前红果广告窗口上滑", actual, target)
+                adGate.markFailed(now)
+                return
+            }
+        } else {
+            result = MediaControlService.skipDouyinAd(this, target) {
+                canContinueSkip(isAuto, generation) && (!isAuto ||
+                    (ConfigManager.get(this).adRules.snapshot().version == actual?.rulesVersion &&
+                        SkipAdAccessibilityService.matchesVisibleWindow(target, actual.windowId)))
+            }
+            scrolled = result == MediaControlService.Companion.SkipResult.FAILED && actual?.isAd == true &&
+                SkipAdAccessibilityService.trySkipByScroll(target, actual) { canContinueSkip(isAuto, generation) }
+            if (result == MediaControlService.Companion.SkipResult.FAILED && !scrolled) {
+                RecognitionHistory.record(this, "发送失败", "未找到可用的媒体会话或广告跳过按钮", actual, target)
+                adGate.markFailed(now)
+                if (!isAuto) showSkipMessage("未找到可用的播放会话或跳过按钮")
+                return
+            }
         }
         if (actual?.isAd == true) {
             adGate.markSent(actual, now)
@@ -663,11 +680,11 @@ class FloatingButtonService : Service() {
                 result == MediaControlService.Companion.SkipResult.CLICKED || scrolled, actual)
             scheduleDetection(100L, "verify")
         }
-        if (scrolled) RecognitionHistory.record(this, "兜底跳过", "媒体会话或跳过按钮不可用，已请求播放器翻页，等待画面确认", actual, target)
+        if (scrolled) RecognitionHistory.record(this, if (hongguo) "红果上滑" else "兜底跳过",
+            "已请求播放器翻页，等待画面确认", actual, target)
         Log.i(TAG, "AdPipeline request t=$now automatic=$isAuto confidence=${actual?.confidence}")
         RecognitionHistory.record(this, "已发送请求", if (actual?.isAd == true) "${if (isAuto) "自动" else "手动"}提交跳过请求，等待画面确认"
             else "手动请求已发送；当前无可确认的广告证据，不计入成功次数", actual, target)
-        if (!isAuto) showSkipMessage("已发送跳过请求")
     }
 
     /** 只在同一播放器内持续观测到广告消失才计数，未知页面不解除广告去重锁。 */

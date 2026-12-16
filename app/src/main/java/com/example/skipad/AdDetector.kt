@@ -32,14 +32,19 @@ internal object AdDetector {
     private val excludedIds = Regex("(?:comment|reply|search|member|vip|profile)")
     private val dramaTitle = Regex("^短剧\\s*[·•]\\s*\\S+")
     private val negativeCaption = Regex("(?:不是|没有|免|无|去)广告$")
+    private val hongguoTimer = Regex("(?:倒计时|\\p{Nd}+秒后|^[\\p{Nd}]+(?:秒|[sS])$)")
+    private val hongguoUnlock = Regex("(?:看完|观看|看完本条).*广告.*(?:解锁|继续)")
+    private val hongguoSwipePrompts = setOf("上滑继续观看短剧", "上滑继续看短剧")
 
     fun inspect(root: AccessibilityNodeInfo, target: String, rules: AdRuleSet = AdRuleSet.defaults,
         fastConfirm: Boolean = false): AdObservation? = inspectSnapshot(root, target, rules, fastConfirm = fastConfirm)
 
     /** 系统定向查询取代千节点跨进程遍历；已实测的布局只读取少数相关控件。 */
     fun inspectFocused(root: AccessibilityNodeInfo, target: String, rules: AdRuleSet = AdRuleSet.defaults,
-        fastConfirm: Boolean = false): AdObservation? {
+        fastConfirm: Boolean = false, hongguo: Boolean = ConfigManager.isKnownHongguo(target)): AdObservation? {
         if (root.packageName?.toString() != target) return null
+        // 倒计时可能出现在独立节点，红果读取完整的有界快照来复核。
+        if (hongguo) return inspectSnapshot(root, target, rules, hongguo = true)
         val selected = mutableListOf<AccessibilityNodeInfo>()
         for (id in listOf("desc", "cq-", "b4=", "viewpager")) {
             selected.addAll(root.findAccessibilityNodeInfosByViewId("$target:id/$id").orEmpty().take(20))
@@ -88,7 +93,7 @@ internal object AdDetector {
 
     private fun inspectSnapshot(root: AccessibilityNodeInfo, target: String, rules: AdRuleSet,
         focused: List<AccessibilityNodeInfo>? = null, maxNodes: Int = 1200,
-        fastConfirm: Boolean = false): AdObservation? {
+        fastConfirm: Boolean = false, hongguo: Boolean = ConfigManager.isKnownHongguo(target)): AdObservation? {
         if (root.packageName?.toString() != target) return null
         val screen = Rect().also(root::getBoundsInScreen)
         if (screen.isEmpty) return null
@@ -110,6 +115,8 @@ internal object AdDetector {
         var dramaFooterFound = false
         var liveBadgeFound = false
         var promptRule: AdRule? = null
+        var hongguoSwipeRule: AdRule? = null
+        var hongguoWaiting = false
         var badgeRule: AdRule? = null
         var captionRule: AdRule? = null
         var liveRule: AdRule? = null
@@ -130,6 +137,12 @@ internal object AdDetector {
                 val visible = !bounds.isEmpty && Rect.intersects(screen, bounds)
                 if (visible && ((node.isEditable && node.isFocused) ||
                     (outsidePlayer && bounds.height() > screen.height() * 0.35f))) blockingPanel = true
+                if (hongguo && visible && !hongguoWaiting) {
+                    hongguoWaiting = listOf(node.text, node.contentDescription).any { label ->
+                        val text = AdRule.normalize(label?.toString().orEmpty())
+                        hongguoTimer.containsMatchIn(text) || hongguoUnlock.containsMatchIn(text)
+                    }
+                }
                 if (visible && !outsidePlayer) {
                     if (PromotionCardTemplate.isPlayerPager(node, root, screen)) pagerFound = true
                     for (label in listOf(node.text, node.contentDescription)) {
@@ -188,6 +201,9 @@ internal object AdDetector {
                                 if (landscape && bounds.top <= screen.top + screen.height() * 0.30f &&
                                     bounds.height() <= screen.height() * 0.15f &&
                                     bounds.width() <= screen.width() * 0.6f) landscapePromptFound = true
+                                if (hongguo && contextLabel.trim { it in "⌃⌄↑⇧▥⏫»›‹·•。！!" } in hongguoSwipePrompts &&
+                                    bounds.top >= screen.top + screen.height() * 0.55f &&
+                                    bounds.height() <= screen.height() * 0.15f) hongguoSwipeRule = rule
                             }
                             RuleEvidence.LIVE -> if (bounds.top >= screen.top + screen.height() * 0.4f &&
                                 bounds.bottom <= screen.top + screen.height() * 0.85f &&
@@ -224,6 +240,26 @@ internal object AdDetector {
         if (focused == null) visit(root, false, 0)
         else for (node in focused) visit(node, excludedAncestor(node), 0)
         if (truncated) return null // 扫描不完整不能据此确认广告消失。
+        if (hongguo) {
+            val player = !blockingPanel && (exitDramaFound ||
+                (episodeFound && (selectionFound || dramaFound)) ||
+                (badgeFound && hongguoSwipeRule != null))
+            val ready = player && !hongguoWaiting && hongguoSwipeRule != null
+            val uncertain = hongguoWaiting || weakBadgeFound || promptFound
+            val confidence = when {
+                ready -> AdConfidence.HIGH
+                uncertain -> AdConfidence.WEAK
+                else -> AdConfidence.NONE
+            }
+            val reason = when {
+                ready -> "红果广告可上滑"
+                hongguoWaiting -> "红果广告仍在倒计时或要求看完解锁"
+                uncertain -> "红果页面缺少可上滑证据"
+                else -> "红果页面未发现广告提示"
+            }
+            return AdObservation(target, root.windowId, player, confidence, reason,
+                hongguoSwipeRule?.id.takeIf { ready }, hongguoSwipeRule?.name.takeIf { ready }, rules.version)
+        }
         // Generic exit words need a same-window drama footer and a verified scrollable player.
         if (genericExitFound && dramaFooterFound && pagerFound) exitDramaFound = true
         // 独立广告标签常在介绍栏末尾居中，不能套用两侧角标的位置限制。

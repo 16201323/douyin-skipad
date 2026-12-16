@@ -1,7 +1,9 @@
 package com.example.skipad
 
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
+import android.os.SystemClock
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -11,7 +13,7 @@ import java.util.Locale
  * 负责存储和读取悬浮按钮的样式配置、支持的 App 列表、自动跳过开关等。
  * 使用 SharedPreferences 持久化，应用重启后配置不丢失。
  */
-class ConfigManager private constructor(context: Context) {
+class ConfigManager private constructor(private val context: Context) {
 
     private val prefs: SharedPreferences = context.getSharedPreferences("skip_ad_config", Context.MODE_PRIVATE)
     internal val adRules = AdRuleStore(context.applicationContext)
@@ -49,6 +51,11 @@ class ConfigManager private constructor(context: Context) {
         // 内容模式常量
         const val CONTENT_TEXT = 0
         const val CONTENT_IMAGE = 1
+
+        // 已知红果应用，另外按桌面应用名称发现其他红果变体。
+        const val HONGGUO_PACKAGE = "com.kylin.read"
+        internal const val HONGGUO_DRAMA_PACKAGE = "com.phoenix.read"
+        internal fun isKnownHongguo(pkg: String) = pkg == HONGGUO_PACKAGE || pkg == HONGGUO_DRAMA_PACKAGE
 
         // 默认值：粉色圆形、有文字
         private const val DEFAULT_COLOR = 0xFFE91E63.toInt()  // 粉红
@@ -199,40 +206,60 @@ class ConfigManager private constructor(context: Context) {
         }
     }
 
-    // ===== 支持的 App 包名列表 =====
-    // 所有已知短剧 App 的包名
-    val allSupportedApps: List<Pair<String, String>> = listOf(
+    private val originalApps = listOf(
         "抖音" to "com.ss.android.ugc.aweme",
-        "抖音极速版" to "com.ss.android.ugc.aweme.lite"
+        "抖音极速版" to "com.ss.android.ugc.aweme.lite",
+        "红果免费漫剧" to HONGGUO_PACKAGE
     )
+    private val fixedApps = originalApps + ("红果免费短剧" to HONGGUO_DRAMA_PACKAGE)
+    private var discoveredApps = emptyList<Pair<String, String>>()
+    private var nextAppDiscovery = -1L
 
-    /**
-     * 获取已启用的 App 包名列表
-     */
-    fun getEnabledApps(): Set<String> {
-        // 区分「从未设置」与「已设置为空」：
-        // - 从未设置（键不存在）→ 默认启用所有 App
-        // - 已设置为空字符串 → 用户主动取消了全部勾选，应返回空集
-        //   （旧逻辑用 isNullOrEmpty 会把空集误判为未设置，导致无法取消全部 App）
-        if (!prefs.contains(KEY_ENABLED_APPS)) {
-            return allSupportedApps.map { it.second }.toSet()
+    @Synchronized
+    internal fun refreshTargetApps(force: Boolean = false): List<Pair<String, String>> {
+        val now = SystemClock.uptimeMillis()
+        if (force || now >= nextAppDiscovery) {
+            val pm = context.packageManager
+            val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val fixedPackages = fixedApps.map { it.second }.toSet()
+            discoveredApps = pm.queryIntentActivities(launcher, 0).mapNotNull { result ->
+                val app = result.activityInfo?.applicationInfo ?: return@mapNotNull null
+                if (app.packageName in fixedPackages || app.packageName == context.packageName) return@mapNotNull null
+                val label = app.loadLabel(pm).toString().trim()
+                val name = label.takeIf { it.startsWith("红果") } ?: result.loadLabel(pm).toString().trim()
+                name.takeIf { it.startsWith("红果") }?.let { it to app.packageName }
+            }.distinctBy { it.second }.sortedWith(compareBy({ it.first }, { it.second }))
+            nextAppDiscovery = now + 5_000L
         }
-        val saved = prefs.getString(KEY_ENABLED_APPS, "") ?: ""
-        if (saved.isEmpty()) return emptySet()
-        return saved.split(",").toSet()
+        return fixedApps + discoveredApps
     }
 
-    /**
-     * 保存启用的 App 包名列表
-     */
+    private fun isSelected(packageName: String): Boolean {
+        val key = "target_enabled:$packageName"
+        val legacy = prefs.getString(KEY_ENABLED_APPS, null)
+        val default = legacy == null || originalApps.none { it.second == packageName } ||
+            packageName in legacy.split(",")
+        return prefs.getBoolean(key, default)
+    }
+
+    fun getEnabledApps(): Set<String> =
+        refreshTargetApps().map { it.second }.filter(::isSelected).toSet()
+
     fun setEnabledApps(apps: Set<String>) {
-        prefs.edit().putString(KEY_ENABLED_APPS, apps.joinToString(",")).apply()
+        val edit = prefs.edit()
+        for ((_, pkg) in refreshTargetApps()) edit.putBoolean("target_enabled:$pkg", pkg in apps)
+        edit.apply()
     }
 
-    /**
-     * 判断某个包名是否在启用列表中
-     */
-    fun isAppEnabled(packageName: String): Boolean {
-        return getEnabledApps().contains(packageName)
+    internal fun setAppEnabled(packageName: String, enabled: Boolean) {
+        prefs.edit().putBoolean("target_enabled:$packageName", enabled).apply()
     }
+
+    fun isAppEnabled(packageName: String): Boolean =
+        isSelected(packageName) && (fixedApps.any { it.second == packageName } || isHongguoApp(packageName))
+
+    internal fun isHongguoApp(packageName: String): Boolean =
+        isKnownHongguo(packageName) || refreshTargetApps().any { (name, pkg) ->
+            pkg == packageName && name.startsWith("红果")
+        }
 }
