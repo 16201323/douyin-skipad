@@ -2,7 +2,6 @@ package com.example.skipad
 
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
-import java.util.Locale
 
 internal enum class AdConfidence(val confirmMs: Long) {
     NONE(0), WEAK(0), MEDIUM(300), HIGH(120)
@@ -26,10 +25,21 @@ internal data class AdObservation(
     val effectiveConfirmMs: Long get() = confirmMs ?: confidence.confirmMs
 }
 
-/** 一次有界扫描。没有经过真机验证的资源 ID 只用于排除区域，不作为广告白名单。 */
+/** 一次有界扫描。根据窗口内的可见语义与布局判定。 */
 internal object AdDetector {
+    // Android 13+ can return the first batch with the root rather than racing each child request.
+    const val PREFETCH = AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID or
+        AccessibilityNodeInfo.FLAG_PREFETCH_UNINTERRUPTIBLE
+
     private val episode = Regex("^(?:正在播放)?第\\s*\\d+\\s*集(?:[ /·].*)?$")
-    private val excludedIds = Regex("(?:comment|reply|search|member|vip|profile)")
+    private val exits = setOf("退出短剧", "退出合集", "返回并退出")
+    private val panels = setOf("评论区", "评论列表", "全部评论", "搜索结果", "会员中心", "会员权益", "个人主页", "回复列表")
+
+    fun isPanel(node: AccessibilityNodeInfo): Boolean {
+        if (node.isEditable && node.isFocused) return true
+        if (node.childCount == 0 && !node.isScrollable) return false
+        return node.contentDescription?.toString() in panels || node.text?.toString() in panels
+    }
     private val dramaTitle = Regex("^短剧\\s*[·•]\\s*\\S+")
     private val negativeCaption = Regex("(?:不是|没有|免|无|去)广告$")
     private val hongguoTimer = Regex("(?:倒计时|\\p{Nd}+秒后|^[\\p{Nd}]+(?:秒|[sS])$)")
@@ -39,60 +49,11 @@ internal object AdDetector {
     fun inspect(root: AccessibilityNodeInfo, target: String, rules: AdRuleSet = AdRuleSet.defaults,
         fastConfirm: Boolean = false): AdObservation? = inspectSnapshot(root, target, rules, fastConfirm = fastConfirm)
 
-    /** 系统定向查询取代千节点跨进程遍历；已实测的布局只读取少数相关控件。 */
     fun inspectFocused(root: AccessibilityNodeInfo, target: String, rules: AdRuleSet = AdRuleSet.defaults,
-        fastConfirm: Boolean = false, hongguo: Boolean = ConfigManager.isKnownHongguo(target)): AdObservation? {
-        if (root.packageName?.toString() != target) return null
-        // 倒计时可能出现在独立节点，红果读取完整的有界快照来复核。
-        if (hongguo) return inspectSnapshot(root, target, rules, hongguo = true)
-        val selected = mutableListOf<AccessibilityNodeInfo>()
-        for (id in listOf("desc", "cq-", "b4=", "viewpager")) {
-            selected.addAll(root.findAccessibilityNodeInfosByViewId("$target:id/$id").orEmpty().take(20))
-        }
-        // 控件 ID 可跨版本保留或改名，介绍栏存在不能代替播放器上下文查询。
-        val keywords = (listOf("退出短剧", "退出合集", "返回并退出", "退出", "反馈", "短剧", "合集", "选集", "全集", "第", "评论", "搜索") +
-            rules.queries).distinct()
-        for (keyword in keywords) {
-            val nodes = root.findAccessibilityNodeInfosByText(keyword).orEmpty()
-            if (nodes.size > 60) return null
-            selected.addAll(nodes)
-        }
-        root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let {
-            if (it.isEditable && it.isFocused) selected.add(it)
-        }
-        if (selected.isEmpty()) {
-            // 少量节点的版本仍可识别；大树不再退回秒级扫描，未知布局保守不动作。
-            return inspectSnapshot(root, target, rules, maxNodes = 32, fastConfirm = fastConfirm)
-        }
-        val contextual = selected.distinct().toMutableList()
-        for (node in selected.distinct()) {
-            var parent = node.parent
-            var depth = 0
-            while (parent != null && depth++ < 8) {
-                val current = parent
-                val id = current.viewIdResourceName.orEmpty().substringAfter(":id/").lowercase(Locale.ROOT)
-                if (excludedIds.containsMatchIn(id)) contextual.add(current)
-                parent = current.parent
-            }
-        }
-        val distinct = contextual.distinct()
-        if (distinct.size > 120) return null
-        return inspectSnapshot(root, target, rules, distinct, fastConfirm = fastConfirm)
-    }
-
-    private fun excludedAncestor(node: AccessibilityNodeInfo): Boolean {
-        var parent = node.parent
-        repeat(8) {
-            val current = parent ?: return false
-            val id = current.viewIdResourceName.orEmpty().substringAfter(":id/").lowercase(Locale.ROOT)
-            if (excludedIds.containsMatchIn(id)) return true
-            parent = current.parent
-        }
-        return false
-    }
+        fastConfirm: Boolean = false, hongguo: Boolean = ConfigManager.isKnownHongguo(target)) =
+        inspectSnapshot(root, target, rules, fastConfirm, hongguo)
 
     private fun inspectSnapshot(root: AccessibilityNodeInfo, target: String, rules: AdRuleSet,
-        focused: List<AccessibilityNodeInfo>? = null, maxNodes: Int = 1200,
         fastConfirm: Boolean = false, hongguo: Boolean = ConfigManager.isKnownHongguo(target)): AdObservation? {
         if (root.packageName?.toString() != target) return null
         val screen = Rect().also(root::getBoundsInScreen)
@@ -105,6 +66,7 @@ internal object AdDetector {
         var genericExitFound = false
         var pagerFound = false
         var captionAdFound = false
+        var vipRule: AdRule? = null
         var promptFound = false
         var landscapePromptFound = false
         var landscapeExitFound = false
@@ -129,12 +91,18 @@ internal object AdDetector {
         var truncated = false
 
         fun visit(node: AccessibilityNodeInfo, excluded: Boolean, depth: Int) {
-            if (++visited > maxNodes || depth > 60) { truncated = true; return }
-            val id = node.viewIdResourceName.orEmpty().substringAfter(":id/").lowercase(Locale.ROOT)
-            val outsidePlayer = excluded || excludedIds.containsMatchIn(id)
+            if (++visited > 1200 || depth > 60) { truncated = true; return }
+            val childCount = node.childCount
+            if (childCount == 0 && !node.isEditable && !node.isScrollable &&
+                node.text.isNullOrEmpty() && node.contentDescription.isNullOrEmpty()) return
+            var outsidePlayer = excluded || isPanel(node)
             if (node.isVisibleToUser && node.packageName?.toString() == target) {
                 val bounds = Rect().also(node::getBoundsInScreen)
                 val visible = !bounds.isEmpty && Rect.intersects(screen, bounds)
+                // 无文字的全宽底部面板可能覆盖播放器，即使应用不报告面板标题也要停止操作。
+                if (visible && childCount > 0 && bounds.top >= screen.top + screen.height() * .15f &&
+                    bounds.width() >= screen.width() * .9f && bounds.bottom >= screen.bottom - screen.height() * .08f &&
+                    bounds.height() > screen.height() * .35f) outsidePlayer = true
                 if (visible && ((node.isEditable && node.isFocused) ||
                     (outsidePlayer && bounds.height() > screen.height() * 0.35f))) blockingPanel = true
                 if (hongguo && visible && !hongguoWaiting) {
@@ -143,31 +111,38 @@ internal object AdDetector {
                         hongguoTimer.containsMatchIn(text) || hongguoUnlock.containsMatchIn(text)
                     }
                 }
-                if (visible && !outsidePlayer) {
-                    if (PromotionCardTemplate.isPlayerPager(node, root, screen)) pagerFound = true
-                    for (label in listOf(node.text, node.contentDescription)) {
-                        val text = label?.toString()?.trim().orEmpty()
+                if (visible && !outsidePlayer && node.windowId == root.windowId) {
+                    if (!pagerFound && node.isScrollable && PromotionCardTemplate.isPlayerPager(node, root, screen)) pagerFound = true
+                    for (index in 0..1) {
+                        val label = if (index == 0) node.text else node.contentDescription
+                        val text = label?.toString()?.trim() ?: continue
+                        if (text.isEmpty()) continue
                         val contextLabel = AdRule.normalize(text).removeSuffix("按钮").trimEnd(',', '，')
-                        if (id == "desc" && text.length > 4 && !negativeCaption.containsMatchIn(AdRule.captionLabel(text)) &&
+                        val caption = text.length > 4 && !node.isEditable && !node.isScrollable &&
+                            bounds.left <= screen.left + screen.width() * .2f &&
+                            bounds.width() >= screen.width() * .25f &&
                             bounds.top >= screen.top + screen.height() * 0.55f &&
-                            bounds.height() <= screen.height() * 0.16f) captionRegions.add(Rect(bounds))
-                        if (text.length <= 160 && episode.matches(text)) episodeFound = true
+                            bounds.height() <= screen.height() * 0.16f &&
+                            !negativeCaption.containsMatchIn(AdRule.captionLabel(text))
+                        val title = text.startsWith("短剧") && text.length <= 120 && dramaTitle.containsMatchIn(text)
+                        if (caption && !title) captionRegions.add(bounds)
+                        if (text.length <= 160 && text.contains('集') && episode.matches(text)) episodeFound = true
                         if (text == "选集" || text == "全集") selectionFound = true
                         if (text == "短剧" || text == "短剧播放器" ||
-                            (text.length <= 120 && dramaTitle.containsMatchIn(text))) dramaFound = true
+                            title) dramaFound = true
                         // 抖音把短剧播放器改版为“合集”，顶部入口由“退出短剧”改成“退出合集”，
                         // 底部也不再有“短剧·剧名”栏，故“退出合集”与“退出短剧”同级直作为播放器锚点，
                         // 仍受同一套顶部几何约束，避免正文/评论里的同名文字建立伪上下文。
-                        if (contextLabel in setOf("退出短剧", "退出合集", "返回并退出") && bounds.top >= screen.top &&
+                        if (contextLabel in exits && bounds.top >= screen.top &&
                             bounds.bottom <= screen.top + screen.height() * 0.18f &&
                             bounds.left <= screen.left + screen.width() * 0.5f &&
                             bounds.width() <= screen.width() * 0.6f &&
                             bounds.height() <= screen.height() * 0.12f) {
-                            if (contextLabel in setOf("退出短剧", "退出合集")) exitDramaFound = true else genericExitFound = true
+                            if (contextLabel != "返回并退出") exitDramaFound = true else genericExitFound = true
                         }
                         // 横屏全屏播放器没有「退出短剧」字样，顶部只有「退出/返回」和右侧「反馈」。
                         // 两者同时成立才作为播放器上下文，不能只看其中任意一个。
-                        if (landscape && contextLabel in setOf("退出", "返回") && bounds.top >= screen.top &&
+                        if (landscape && (contextLabel == "退出" || contextLabel == "返回") && bounds.top >= screen.top &&
                             bounds.bottom <= screen.top + screen.height() * 0.18f &&
                             bounds.left <= screen.left + screen.width() * 0.4f &&
                             bounds.width() <= screen.width() * 0.3f &&
@@ -177,7 +152,7 @@ internal object AdDetector {
                             bounds.right >= screen.right - screen.width() * 0.2f &&
                             bounds.width() <= screen.width() * 0.3f &&
                             bounds.height() <= screen.height() * 0.12f) feedbackFound = true
-                        if (text.length <= 120 && dramaTitle.containsMatchIn(text) &&
+                        if (title &&
                             bounds.top >= screen.top + screen.height() * 0.8f) dramaFooterFound = true
                         val liveLabel = AdRule.normalize(text).trimStart { it in "▥·•" }
                         if (liveLabel.startsWith("直播中") && liveLabel.length <= 24 &&
@@ -189,11 +164,13 @@ internal object AdDetector {
                                 promotionCtaFound = true
                                 if (promotionRule == null && PromotionCardTemplate.matches(node, root, screen)) promotionRule = rule
                             }
-                            RuleEvidence.CAPTION -> if (id == "desc" && text.length > 4 &&
-                                !negativeCaption.containsMatchIn(AdRule.captionLabel(text)) &&
-                                bounds.top >= screen.top + screen.height() * 0.55f &&
-                                bounds.height() <= screen.height() * 0.12f) { captionAdFound = true; if (captionRule == null) captionRule = rule }
+                            RuleEvidence.CAPTION -> if (caption && bounds.height() <= screen.height() * 0.12f) { captionAdFound = true; if (captionRule == null) captionRule = rule }
                             RuleEvidence.PROMPT -> {
+                                if (rule.id == "builtin_vip_promo") {
+                                    if (bounds.left > screen.centerX() && bounds.bottom <= screen.top + screen.height() * .18f)
+                                        vipRule = rule
+                                    continue
+                                }
                                 promptFound = true
                                 if (promptRule == null) promptRule = rule
                                 // 横屏全屏播放时广告提示在顶部胶囊里（竖屏在底部），没有竖屏的剧名/集数锚点，
@@ -230,15 +207,20 @@ internal object AdDetector {
                     }
                 }
             }
-            if (focused != null) return
-            for (i in 0 until node.childCount) {
+            for (i in 0 until childCount) {
                 if (truncated) return
-                node.getChild(i)?.let { visit(it, outsidePlayer, depth + 1) }
+                val child = if (android.os.Build.VERSION.SDK_INT >= 33)
+                    node.getChild(i, PREFETCH or AccessibilityNodeInfo.FLAG_PREFETCH_SIBLINGS) ?: node.getChild(i)
+                else node.getChild(i)
+                if (child == null) {
+                    truncated = true
+                    return
+                }
+                visit(child, outsidePlayer, depth + 1)
             }
         }
 
-        if (focused == null) visit(root, false, 0)
-        else for (node in focused) visit(node, excludedAncestor(node), 0)
+        visit(root, false, 0)
         if (truncated) return null // 扫描不完整不能据此确认广告消失。
         if (hongguo) {
             val player = !blockingPanel && (exitDramaFound ||
@@ -259,6 +241,12 @@ internal object AdDetector {
             }
             return AdObservation(target, root.windowId, player, confidence, reason,
                 hongguoSwipeRule?.id.takeIf { ready }, hongguoSwipeRule?.name.takeIf { ready }, rules.version)
+        }
+        // 会员入口本身不代表广告，必须同时有独立角标、推广按钮和上下剧集锚点。
+        if (genericExitFound && dramaFooterFound && weakBadgeFound && promotionCtaFound && vipRule != null) {
+            exitDramaFound = true
+            promptFound = true
+            if (promptRule == null) promptRule = vipRule
         }
         // Generic exit words need a same-window drama footer and a verified scrollable player.
         if (genericExitFound && dramaFooterFound && pagerFound) exitDramaFound = true

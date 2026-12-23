@@ -8,10 +8,14 @@ import android.os.PowerManager
 
 /** 操作前实时确定可见目标窗口；无障碍不可用时仅用前台事件，不猜测媒体会话所属应用。 */
 internal object ForegroundAppResolver {
-    fun current(context: Context): String? {
+    fun interactive(context: Context): Boolean {
         val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-        if (!power.isInteractive || keyguard.isKeyguardLocked) return null
+        return power.isInteractive && !keyguard.isKeyguardLocked
+    }
+
+    fun current(context: Context): String? {
+        if (!interactive(context)) return null
         if (SkipAdAccessibilityService.isRunning()) {
             return SkipAdAccessibilityService.getVisibleTargetPackage()
         }

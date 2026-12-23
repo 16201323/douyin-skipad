@@ -11,15 +11,12 @@ import android.view.accessibility.AccessibilityNodeInfo
 internal object PromotionCardTemplate {
     // 真实抓取有 28 层祖先；给异常/未知树留一个硬上限。
     private const val MAX_ANCESTORS = 40
-    private val excluded = Regex("comment|reply|search|member|vip|profile")
 
     private fun bounds(node: AccessibilityNodeInfo) = Rect().also(node::getBoundsInScreen)
-    private fun id(node: AccessibilityNodeInfo) = node.viewIdResourceName.orEmpty().substringAfter(":id/")
 
     private fun valid(node: AccessibilityNodeInfo, root: AccessibilityNodeInfo, screen: Rect): Boolean =
         node.isVisibleToUser && node.packageName == root.packageName && node.windowId == root.windowId &&
-            !excluded.containsMatchIn(id(node).lowercase(java.util.Locale.ROOT)) &&
-            !(node.isEditable && node.isFocused) && bounds(node).let { !it.isEmpty && Rect.intersects(screen, it) }
+            !AdDetector.isPanel(node) && bounds(node).let { !it.isEmpty && Rect.intersects(screen, it) }
 
     /** A bounded chain must terminate at this root; stale or foreign window nodes are unusable. */
     private fun chain(node: AccessibilityNodeInfo, root: AccessibilityNodeInfo, screen: Rect): List<AccessibilityNodeInfo>? {
@@ -37,7 +34,7 @@ internal object PromotionCardTemplate {
     }
 
     fun isPlayerPager(node: AccessibilityNodeInfo, root: AccessibilityNodeInfo, screen: Rect): Boolean {
-        if (id(node) != "viewpager" || !node.isScrollable) return false
+        if (!node.isScrollable) return false
         val frame = bounds(node)
         return isLargePlayerFrame(frame, screen) && chain(node, root, screen) != null
     }
@@ -66,10 +63,10 @@ internal object PromotionCardTemplate {
         val pagerIndex = nodes.indexOfFirst { it.isScrollable && isLargePlayerFrame(bounds(it), screen) }
         if (pagerIndex < 2) return false
 
-        // 卡片：提交按钮与播放器之间的匿名低位容器，承载行动按钮。
+        // 卡片：提交按钮与播放器之间的低位容器，承载行动按钮。
         return nodes.subList(2, pagerIndex).any { node ->
             val frame = bounds(node)
-            id(node).isEmpty() && frame.contains(submitBounds) &&
+            frame.contains(submitBounds) &&
                 frame.left >= screen.left && frame.left <= screen.left + screen.width() * .1f &&
                 frame.right <= screen.left + screen.width() * .85f &&
                 frame.width() >= screen.width() * .5f &&

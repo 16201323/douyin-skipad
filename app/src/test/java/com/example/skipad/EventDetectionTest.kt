@@ -60,6 +60,7 @@ class EventDetectionTest {
         if (ad != null) {
             if (excluded) {
                 val panel = node(id = "$pkg:id/comment_list")
+                panel.contentDescription = "评论列表"
                 shadowOf(panel).addChild(node(ad))
                 shadowOf(root).addChild(panel)
             } else shadowOf(root).addChild(node(ad))
@@ -122,6 +123,7 @@ class EventDetectionTest {
     @Test fun largeCommentPanelCannotBeUsedToConfirmPlayerRestoration() {
         val root = player()
         val panel = node(id = "$pkg:id/comment_list", bounds = Rect(0, 800, 1080, 1920))
+        panel.contentDescription = "评论列表"
         shadowOf(panel).addChild(node("广告"))
         shadowOf(root).addChild(panel)
         assertFalse(AdDetector.inspectFocused(root, pkg)!!.inPlayer)

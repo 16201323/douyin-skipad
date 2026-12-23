@@ -10,6 +10,7 @@ import android.view.View
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.SeekBar
 import androidx.appcompat.widget.AppCompatButton
 
 /** 原生界面使用的统一间距、颜色和组件；主题色由 values / values-night 自动切换。 */
@@ -26,6 +27,23 @@ internal class AppUi(private val context: Context) {
     val hero = context.getColor(R.color.ui_hero)
     val warning = context.getColor(R.color.ui_warning)
     val warningSoft = context.getColor(R.color.ui_warning_soft)
+
+    fun slider(value: Int, max: Int, min: Int = 0, onChanged: (Int) -> Unit): SeekBar {
+        return SeekBar(context).apply {
+            this.max = max - min
+            progress = value - min
+            thumbTintList = ColorStateList.valueOf(accent)
+            progressTintList = ColorStateList.valueOf(accent)
+            progressBackgroundTintList = ColorStateList.valueOf(line)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser) onChanged(progress + min)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+    }
 
     fun dp(value: Int) = (value * context.resources.displayMetrics.density + 0.5f).toInt()
 

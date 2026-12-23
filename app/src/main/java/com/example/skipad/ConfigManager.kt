@@ -7,6 +7,7 @@ import android.os.SystemClock
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import kotlin.reflect.KProperty
 
 /**
  * 配置管理类
@@ -20,18 +21,7 @@ class ConfigManager private constructor(private val context: Context) {
 
     companion object {
         // 配置键名
-        private const val KEY_BUTTON_COLOR = "button_color"
-        private const val KEY_BUTTON_ALPHA = "button_alpha"       // 透明度 0-255
-        private const val KEY_BUTTON_SIZE = "button_size"         // 按钮大小（sp 单位）
-        private const val KEY_BUTTON_TEXT = "button_text"
-        private const val KEY_BUTTON_SHAPE = "button_shape"       // 0=圆形 1=圆角矩形 2=方形 3=爱心 4=五角星 5=云朵 6=三角形
-        private const val KEY_TEXT_SIZE = "text_size"             // 文字大小
         private const val KEY_ENABLED_APPS = "enabled_apps"       // 启用的 App 包名（逗号分隔）
-        private const val KEY_AUTO_SKIP = "auto_skip"             // 自动跳过开关
-        private const val KEY_DETECT_INTERVAL = "detect_interval" // 广告检测轮询间隔（毫秒）
-        private const val KEY_FAST_SKIP = "fast_skip"             // 极速跳过开关（≤200ms）
-        private const val KEY_CONTENT_MODE = "content_mode"       // 内容模式：0=文字 1=图片
-        private const val KEY_IMAGE_PATH = "image_path"           // 裁剪后图片的私有目录绝对路径
         private const val KEY_BUTTON_X = "button_x"               // 记忆的悬浮窗 x 坐标（-1 表示未设置，用默认位置）
         private const val KEY_BUTTON_Y = "button_y"               // 记忆的悬浮窗 y 坐标（-1 表示未设置）
         private const val KEY_STATS_DATE = "stats_date"           // 当前计数所属日期 yyyy-MM-dd（跨天归零用）
@@ -57,14 +47,6 @@ class ConfigManager private constructor(private val context: Context) {
         internal const val HONGGUO_DRAMA_PACKAGE = "com.phoenix.read"
         internal fun isKnownHongguo(pkg: String) = pkg == HONGGUO_PACKAGE || pkg == HONGGUO_DRAMA_PACKAGE
 
-        // 默认值：粉色圆形、有文字
-        private const val DEFAULT_COLOR = 0xFFE91E63.toInt()  // 粉红
-        private const val DEFAULT_ALPHA = 230                 // 约 90% 不透明
-        private const val DEFAULT_SIZE = 56                   // 按钮宽高 dp
-        private const val DEFAULT_TEXT = "跳过"               // 默认有文字
-        private const val DEFAULT_SHAPE = SHAPE_ROUND_RECT    // 圆角矩形
-        private const val DEFAULT_TEXT_SIZE = 14f
-
         // 极速模式轮询间隔：目标 App 内加密以压低首次观测延迟；非目标/黑屏时放缓以省资源。
         const val DEFAULT_FAST_POLL_MS = 150
         const val DEFAULT_IDLE_POLL_MS = 1500
@@ -79,88 +61,43 @@ class ConfigManager private constructor(private val context: Context) {
         }
     }
 
-    // ===== 颜色 =====
-    // AppCompat 夜间模式：-1 跟随系统，1 浅色，2 深色。
+    private inner class IntSetting(val key: String, val default: Int, val range: IntRange? = null) {
+        operator fun getValue(owner: ConfigManager, property: KProperty<*>) = prefs.getInt(key, default)
+        operator fun setValue(owner: ConfigManager, property: KProperty<*>, value: Int) =
+            prefs.edit().putInt(key, range?.let { value.coerceIn(it) } ?: value).apply()
+    }
+
+    private inner class Toggle(val key: String, val default: Boolean) {
+        operator fun getValue(owner: ConfigManager, property: KProperty<*>) = prefs.getBoolean(key, default)
+        operator fun setValue(owner: ConfigManager, property: KProperty<*>, value: Boolean) =
+            prefs.edit().putBoolean(key, value).apply()
+    }
+
+    var buttonColor by IntSetting("button_color", 0xFFE91E63.toInt())
+    var buttonAlpha by IntSetting("button_alpha", 230, 0..255)
+    var buttonSize by IntSetting("button_size", 56, 36..120)
+    var buttonShape by IntSetting("button_shape", SHAPE_ROUND_RECT)
+    var contentMode by IntSetting("content_mode", CONTENT_TEXT)
+    var detectIntervalMs by IntSetting("detect_interval", 500, 200..2000)
+    var buttonX by IntSetting(KEY_BUTTON_X, -1)
+    var buttonY by IntSetting(KEY_BUTTON_Y, -1)
+    val hasSavedPosition get() = prefs.contains(KEY_BUTTON_X) && prefs.contains(KEY_BUTTON_Y)
+    var autoSkip by Toggle("auto_skip", true)
+    var fastSkip by Toggle("fast_skip", true)
+    var floatingEnabled by Toggle("show_floating_button", false)
+
     var themeMode: Int
-        get() = prefs.getInt("theme_mode", -1).takeIf { it in listOf(-1, 1, 2) } ?: -1
-        set(value) = prefs.edit().putInt("theme_mode", value.takeIf { it in listOf(-1, 1, 2) } ?: -1).apply()
-
-    var buttonColor: Int
-        get() = prefs.getInt(KEY_BUTTON_COLOR, DEFAULT_COLOR)
-        set(value) = prefs.edit().putInt(KEY_BUTTON_COLOR, value).apply()
-
-    // ===== 透明度（0-255） =====
-    var buttonAlpha: Int
-        get() = prefs.getInt(KEY_BUTTON_ALPHA, DEFAULT_ALPHA)
-        set(value) = prefs.edit().putInt(KEY_BUTTON_ALPHA, value.coerceIn(0, 255)).apply()
-
-    // ===== 按钮大小（dp） =====
-    var buttonSize: Int
-        get() = prefs.getInt(KEY_BUTTON_SIZE, DEFAULT_SIZE)
-        set(value) = prefs.edit().putInt(KEY_BUTTON_SIZE, value.coerceIn(36, 120)).apply()
-
-    // ===== 按钮文字 =====
+        get() = prefs.getInt("theme_mode", -1).takeIf { it == 1 || it == 2 } ?: -1
+        set(value) = prefs.edit().putInt("theme_mode", value.takeIf { it == 1 || it == 2 } ?: -1).apply()
     var buttonText: String
-        get() = prefs.getString(KEY_BUTTON_TEXT, DEFAULT_TEXT) ?: DEFAULT_TEXT
-        set(value) = prefs.edit().putString(KEY_BUTTON_TEXT, value).apply()
-
-    // ===== 内容模式（文字 / 图片） =====
-    var contentMode: Int
-        get() = prefs.getInt(KEY_CONTENT_MODE, CONTENT_TEXT)
-        set(value) = prefs.edit().putInt(KEY_CONTENT_MODE, value).apply()
-
-    // 裁剪后图片的私有目录路径（图片模式下使用）
+        get() = prefs.getString("button_text", "跳过") ?: "跳过"
+        set(value) = prefs.edit().putString("button_text", value).apply()
     var imagePath: String?
-        get() = prefs.getString(KEY_IMAGE_PATH, null)
-        set(value) = prefs.edit().putString(KEY_IMAGE_PATH, value).apply()
-
-    // ===== 形状 =====
-    var buttonShape: Int
-        get() = prefs.getInt(KEY_BUTTON_SHAPE, DEFAULT_SHAPE)
-        set(value) = prefs.edit().putInt(KEY_BUTTON_SHAPE, value).apply()
-
-    // ===== 文字大小 =====
+        get() = prefs.getString("image_path", null)
+        set(value) = prefs.edit().putString("image_path", value).apply()
     var textSize: Float
-        get() = prefs.getFloat(KEY_TEXT_SIZE, DEFAULT_TEXT_SIZE)
-        set(value) = prefs.edit().putFloat(KEY_TEXT_SIZE, value).apply()
-
-    // ===== 自动跳过开关 =====
-    var autoSkip: Boolean
-        get() = prefs.getBoolean(KEY_AUTO_SKIP, true)
-        set(value) = prefs.edit().putBoolean(KEY_AUTO_SKIP, value).apply()
-
-    // 独立的手动按钮显示意愿；旧版 floating_enabled 表示整个服务，不沿用为显示意愿。
-    var floatingEnabled: Boolean
-        get() = prefs.getBoolean("show_floating_button", false)
-        set(value) = prefs.edit().putBoolean("show_floating_button", value).apply()
-
-    val hasSavedPosition: Boolean
-        get() = prefs.contains(KEY_BUTTON_X) && prefs.contains(KEY_BUTTON_Y)
-
-    // ===== 广告检测轮询间隔（毫秒）=====
-    // 前台应用检测与广告识别的轮询周期：值越小响应越快，但越耗电。
-    // 范围 200~2000ms，默认 500ms（实测约 0.8 秒完成首次检测→跳过）。
-    var detectIntervalMs: Int
-        get() = prefs.getInt(KEY_DETECT_INTERVAL, 500)
-        set(value) = prefs.edit().putInt(KEY_DETECT_INTERVAL, value.coerceIn(200, 2000)).apply()
-
-    // ===== 极速跳过（≤200ms，默认开启）=====
-    // 开启后在目标 App 内用更短确认窗口 + 更密轮询，广告出现后约 200ms 内跳过；
-    // 非目标 App 或黑屏时自动放缓/停检，切回目标 App 即恢复正常频率。关闭则回退到保守时序。
-    var fastSkip: Boolean
-        get() = prefs.getBoolean(KEY_FAST_SKIP, true)
-        set(value) = prefs.edit().putBoolean(KEY_FAST_SKIP, value).apply()
-
-    // ===== 悬浮窗位置记忆 =====
-    // 保存拖动后的位置（x/y 为 WindowManager gravity=END|CENTER_VERTICAL 坐标系下的偏移量）。
-    // -1 表示从未保存过，showFloatingButton 会回退到默认位置。
-    var buttonX: Int
-        get() = prefs.getInt(KEY_BUTTON_X, -1)
-        set(value) = prefs.edit().putInt(KEY_BUTTON_X, value).apply()
-
-    var buttonY: Int
-        get() = prefs.getInt(KEY_BUTTON_Y, -1)
-        set(value) = prefs.edit().putInt(KEY_BUTTON_Y, value).apply()
+        get() = prefs.getFloat("text_size", 14f)
+        set(value) = prefs.edit().putFloat("text_size", value).apply()
 
     // ===== 跳过统计 =====
     /** 今日已跳过次数（跨天自动归零） */

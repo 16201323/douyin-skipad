@@ -14,16 +14,7 @@ import android.graphics.Region
 import android.os.Build
 import android.provider.Settings
 
-/**
- * 无障碍服务
- *
- * 两个作用：
- * 1. 前台应用检测：通过 TYPE_WINDOW_STATE_CHANGED 事件记录当前前台应用包名，
- *    供 FloatingButtonService 判断是否显示悬浮窗。
- * 2. 查找"跳过"按钮：抖音广告界面可能有"跳过"按钮，通过无障碍服务查找并点击。
- *
- * 注意：抖音主要通过 MediaSession.skipToNext() 跳过广告，无障碍服务作为辅助。
- */
+/** 根据当前可见窗口采集播放器证据，执行受窗口约束的点击和滚动。 */
 class SkipAdAccessibilityService : AccessibilityService() {
 
     companion object {
@@ -32,10 +23,6 @@ class SkipAdAccessibilityService : AccessibilityService() {
         // 全局实例引用
         @Volatile
         private var instance: SkipAdAccessibilityService? = null
-
-        // 当前前台应用包名
-        @Volatile
-        private var foregroundPackage: String? = null
 
         fun isRunning(): Boolean = instance != null
 
@@ -50,20 +37,6 @@ class SkipAdAccessibilityService : AccessibilityService() {
             return enabled?.split(':')?.any { ComponentName.unflattenFromString(it) == component } == true
         }
 
-        /**
-         * 获取当前前台应用包名
-         * 通过 rootInActiveWindow 实时获取，未知状态不回退旧缓存。
-         */
-        fun getForegroundPackage(): String? {
-            // 当前根窗口不可读时返回未知；缓存只用于日志，不能据此操作旧应用。
-            return try {
-                instance?.rootInActiveWindow?.packageName?.toString()
-            } catch (e: Exception) {
-                Log.w(TAG, "读取当前窗口失败", e)
-                null
-            }
-        }
-
         /** 有焦点的小窗不一定是要识别的播放器；仅返回当前仍有可见区域的已启用目标。 */
         internal fun getVisibleTargetPackage(): String? = instance?.resolveTargetWindow()?.root?.packageName?.toString()
 
@@ -72,14 +45,15 @@ class SkipAdAccessibilityService : AccessibilityService() {
             return window.windowId == windowId && window.root.packageName?.toString() == target
         }
 
-        /**
-         * 廉价布局复选：仅重新解析窗口列表与选中项（毫秒级），不遍历节点树。
-         * 返回选中窗口的 (windowId, 包名)；null 表示当前无可操作目标窗口。
-         * 供布局事件的快速路径比对「选中窗口是否与上次全量扫描一致」。
-         */
-        internal fun revalidateTarget(): Pair<Int, String>? {
-            val window = instance?.resolveTargetWindow() ?: return null
-            return Pair(window.windowId, window.root.packageName?.toString().orEmpty())
+        internal data class Scan(val target: String, val observation: AdObservation?, val unchanged: Boolean)
+
+        /** 仅本轮共享窗口，复核和执行前仍须重新获取。 */
+        internal fun scanVisible(previousScope: String?): Scan? {
+            val service = instance ?: return null
+            val window = service.resolveTargetWindow() ?: return null
+            val target = window.root.packageName?.toString() ?: return null
+            val unchanged = previousScope == "$target:${window.windowId}"
+            return Scan(target, if (unchanged) null else service.readEvidence(target, window), unchanged)
         }
 
         /**
@@ -95,32 +69,8 @@ class SkipAdAccessibilityService : AccessibilityService() {
         internal fun trySkipByScroll(targetPackage: String, expected: AdObservation, canProceed: () -> Boolean): Boolean =
             instance?.scrollAdPlayer(targetPackage, expected, canProceed) == true
 
-        /**
-         * 检测当前界面是否正在播放广告
-         * 抖音广告界面会显示"广告"字样，通过查找该文字判断
-         * @return 是否检测到广告
-         */
-        fun isAdShowing(targetPackage: String? = null): Boolean {
-            val svc = instance ?: return false
-            return svc.detectAd(targetPackage)
-        }
-
-        /** null 表示无法观测，不能被解释成“广告已消失”。 */
-        fun observeAd(targetPackage: String): Boolean? {
-            val observation = observeEvidence(targetPackage) ?: return null
-            if (!observation.inPlayer || observation.confidence == AdConfidence.WEAK) return null
-            return observation.isAd
-        }
-
         internal fun observeEvidence(targetPackage: String): AdObservation? = instance?.readEvidence(targetPackage)
 
-        /**
-         * Dump 当前界面所有无障碍节点信息（用于调试）
-         */
-        fun dumpAllNodes(): String {
-            val svc = instance ?: return "无障碍服务未运行"
-            return svc.dumpAllNodesInfo()
-        }
     }
 
     override fun onServiceConnected() {
@@ -139,7 +89,6 @@ class SkipAdAccessibilityService : AccessibilityService() {
             event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
         if (!windowChange && !contentChange) return
         val pkg = event.packageName?.toString()
-        if (windowChange && !pkg.isNullOrEmpty()) foregroundPackage = pkg
         // 只唤醒已经运行的服务；不因事件偷偷启动悬浮窗。
         FloatingButtonService.onAccessibilityChange(pkg, windowChange)
     }
@@ -151,37 +100,21 @@ class SkipAdAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         instance = null
-        foregroundPackage = null
         Log.d(TAG, "无障碍服务已解绑")
         RecognitionHistory.record(this, "服务连接", "无障碍服务已断开")
         return super.onUnbind(intent)
     }
 
-    /**
-     * 检测当前界面是否正在播放广告
-     *
-     * 根据抖音开放平台文档，短剧广告（Draw流广告）有两种样式：
-     * 1. 无必看时长：底部提示"上滑继续看短剧"
-     * 2. 有必看时长：toast提示"倒计时结束后可滑动"，底部提示"X秒后可继续上滑看剧"
-     *
-     * 因此检测以下关键词：
-     * - "上滑继续看短剧"
-     * - "秒后可继续上滑看剧"（包含倒计时数字）
-     * - "倒计时结束后可滑动"
-     * - "广告"（备用）
-     */
-    private fun detectAd(): Boolean = detectAd(null)
-
-    private fun detectAd(targetPackage: String?): Boolean {
-        val target = targetPackage ?: resolveTargetWindow()?.root?.packageName?.toString() ?: return false
+    private fun detectAd(): Boolean {
+        val target = resolveTargetWindow()?.root?.packageName?.toString() ?: return false
         return readEvidence(target)?.isAd == true
     }
 
-    private fun readEvidence(target: String): AdObservation? {
+    private fun readEvidence(target: String, selected: TargetWindow? = null): AdObservation? {
         return try {
             val config = ConfigManager.get(this)
             if (!config.isAppEnabled(target)) return null
-            val window = resolveTargetWindow() ?: return null
+            val window = selected ?: resolveTargetWindow() ?: return null
             if (window.root.packageName?.toString() != target) return null
             AdDetector.inspectFocused(window.root, target, config.adRules.snapshot(),
                 fastConfirm = config.fastSkip, hongguo = config.isHongguoApp(target))?.copy(windowId = window.windowId)
@@ -208,7 +141,8 @@ class SkipAdAccessibilityService : AccessibilityService() {
             val viewport = Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
             val current = windows.orEmpty()
             if (current.isEmpty()) {
-                val root = rootInActiveWindow ?: return null
+                val root = (if (Build.VERSION.SDK_INT >= 33) getRootInActiveWindow(AdDetector.PREFETCH) ?: rootInActiveWindow
+                    else rootInActiveWindow) ?: return null
                 if (!root.isVisibleToUser || !config.isAppEnabled(root.packageName?.toString().orEmpty())) return null
                 return TargetWindow(root, root.windowId, null, emptyList(), viewport)
             }
@@ -219,7 +153,10 @@ class SkipAdAccessibilityService : AccessibilityService() {
                 // ColorOS 小窗装饰层可能只有边框可触摸，外接矩形却覆盖整个播放器。
                 // API 30+ 使用系统区域保留透明中心；旧系统继续采用保守的矩形判断。
                 val region = if (Build.VERSION.SDK_INT >= 30) Region().also(window::getRegionInScreen) else null
-                val root = if (window.type == AccessibilityWindowInfo.TYPE_APPLICATION) runCatching { window.root }.getOrNull() else null
+                val root = if (window.type == AccessibilityWindowInfo.TYPE_APPLICATION) runCatching {
+                    if (Build.VERSION.SDK_INT >= 33) window.getRoot(AdDetector.PREFETCH) ?: window.root
+                    else window.root
+                }.getOrNull() else null
                 val eligible = root?.isVisibleToUser == true && config.isAppEnabled(root.packageName?.toString().orEmpty())
                 if (eligible) roots[window.id] = requireNotNull(root)
                 AppWindowFrame(window.id, window.layer, order, bounds, eligible, window.isFocused, window.isActive, region)
@@ -236,41 +173,6 @@ class SkipAdAccessibilityService : AccessibilityService() {
         } catch (e: Exception) {
             Log.w(TAG, "读取可见目标窗口失败：${e.javaClass.simpleName}")
             null
-        }
-    }
-
-    /**
-     * Dump 当前界面所有无障碍节点的 text 和 contentDescription
-     * 用于调试：确认广告界面的提示文字是否是无障碍节点
-     */
-    fun dumpAllNodesInfo(): String {
-        val rootNode = rootInActiveWindow ?: return "rootNode 为空"
-        val sb = StringBuilder()
-        try {
-            dumpNode(rootNode, 0, sb)
-        } catch (e: Exception) {
-            sb.append("dump失败: ${e.message}")
-        }
-        return sb.toString()
-    }
-
-    private fun dumpNode(node: AccessibilityNodeInfo, depth: Int, sb: StringBuilder) {
-        try {
-            val text = node.text?.toString()
-            val desc = node.contentDescription?.toString()
-            if (!text.isNullOrBlank() || !desc.isNullOrBlank()) {
-                sb.append("  ".repeat(depth))
-                if (!text.isNullOrBlank()) sb.append("text=\"$text\" ")
-                if (!desc.isNullOrBlank()) sb.append("desc=\"$desc\" ")
-                val bounds = android.graphics.Rect().also(node::getBoundsInScreen)
-                sb.append("pkg=${node.packageName} id=${node.viewIdResourceName} bounds=$bounds visible=${node.isVisibleToUser}\n")
-            }
-            for (i in 0 until node.childCount) {
-                val child = node.getChild(i) ?: continue
-                dumpNode(child, depth + 1, sb)
-            }
-        } catch (e: Exception) {
-            // 忽略
         }
     }
 
@@ -341,7 +243,11 @@ class SkipAdAccessibilityService : AccessibilityService() {
             for (node in nodes) {
                 var current: AccessibilityNodeInfo? = node
                 repeat(30) {
-                    current?.let { candidates.add(it); current = it.parent }
+                    current?.let {
+                        if (AdDetector.isPanel(it) || it.windowId != root.windowId) return false
+                        candidates.add(it)
+                        current = it.parent
+                    }
                 }
                 if (candidates.size > 120) return false
             }
@@ -350,8 +256,7 @@ class SkipAdAccessibilityService : AccessibilityService() {
                 val bounds = Rect().also(node::getBoundsInScreen)
                 if (bounds.width() < screen.width() * 0.65f || bounds.height() < screen.height() * 0.5f ||
                     !bounds.contains(screen.centerX(), screen.centerY())) return null
-                val id = node.viewIdResourceName.orEmpty().lowercase(java.util.Locale.ROOT)
-                if (Regex("comment|reply|search|profile|member|vip").containsMatchIn(id)) return null
+                if (AdDetector.isPanel(node) || node.windowId != root.windowId) return null
                 val actions = node.actionList.map { it.id }
                 if (AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id in actions)
                     return AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
@@ -369,7 +274,7 @@ class SkipAdAccessibilityService : AccessibilityService() {
             if (candidate == null && !hongguo) return false
             val latestWindow = resolveTargetWindow() ?: return false
             if (latestWindow.windowId != expected.windowId || latestWindow.root.packageName?.toString() != target) return false
-            val actual = AdDetector.inspectFocused(latestWindow.root, target, config.adRules.snapshot(), hongguo)
+            val actual = AdDetector.inspectFocused(latestWindow.root, target, config.adRules.snapshot(), hongguo = hongguo)
                 ?: return false
             if (!actual.isAd || actual.ruleKey != expected.ruleKey || actual.confidence != expected.confidence ||
                 !canProceed() || !config.isAppEnabled(target) || !matchesVisibleWindow(target, expected.windowId)) return false

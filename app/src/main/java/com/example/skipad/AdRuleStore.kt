@@ -30,7 +30,8 @@ internal data class AdRule(val id: String, val name: String, val pattern: String
 
     companion object {
         private val whitespace = Regex("\\s+")
-        fun normalize(value: String): String = value.replace(whitespace, "")
+        fun normalize(value: String): String =
+            if (value.any { it.isWhitespace() }) value.replace(whitespace, "") else value
         /** 抖音会把广告标签和介绍栏的展开控件合并成同一个可访问标签。 */
         fun captionLabel(value: String): String = normalize(value).let {
             if (it.endsWith("广告展开")) it.removeSuffix("展开") else it
@@ -41,6 +42,7 @@ internal data class AdRule(val id: String, val name: String, val pattern: String
 internal class AdRuleSet(val rules: List<AdRule>, val version: String) {
     private class Matcher(val rule: AdRule) {
         val text = AdRule.normalize(rule.pattern)
+        val keyword = rule.query
         val regex = when (rule.mode) {
             RuleMode.COUNTDOWN -> Regex("^\\d{1,6}" + Regex.escape(text.removePrefix("{秒}")) + "[。！!]?$" )
             RuleMode.NUMBERED_BADGE -> Regex("^" + Regex.escape(text) + "(?:\\d+/\\d+)?$")
@@ -50,16 +52,14 @@ internal class AdRuleSet(val rules: List<AdRule>, val version: String) {
             RuleMode.EXACT -> value == text
             RuleMode.CONTAINS -> value.contains(text)
             RuleMode.SUFFIX -> value.endsWith(text)
-            else -> regex!!.matches(value)
+            else -> value.contains(keyword) && regex!!.matches(value)
         }
     }
     private val matchers = rules.filter { it.enabled }.map(::Matcher)
-    val queries: List<String> = (rules.filter { it.enabled }.map { it.query } +
-        if (rules.any { it.enabled && it.evidence == RuleEvidence.LIVE }) listOf("直播中") else emptyList()).distinct()
 
     fun matching(value: String): List<AdRule> {
         val text = AdRule.normalize(value)
-        if (text.isEmpty()) return emptyList()
+        if (text.isEmpty() || matchers.none { text.contains(it.keyword) }) return emptyList()
         // 可访问标签可能把箭头/锁图标和“按钮”角色并入提示；按“非字母数字”裁掉首尾修饰
         // （锁图标是代理对，不能用逐字符白名单）。
         val label = text.trimStart { !it.isLetterOrDigit() }.removeSuffix("按钮")
@@ -75,6 +75,7 @@ internal class AdRuleSet(val rules: List<AdRule>, val version: String) {
 
     companion object {
         val defaultRules: List<AdRule> = listOf(
+            AdRule("builtin_vip_promo", "会员入口推广组合", "全剧免广告"),
             AdRule("builtin_badge", "广告角标", "广告", RuleMode.NUMBERED_BADGE, RuleEvidence.BADGE),
             AdRule("builtin_next", "下一集倒计时", "{秒}秒后可继续看下一集", RuleMode.COUNTDOWN),
             AdRule("builtin_swipe", "上滑倒计时", "{秒}秒后可继续上滑看剧", RuleMode.COUNTDOWN),
@@ -123,83 +124,21 @@ internal class AdRuleStore(context: Context) {
                     item.optBoolean("enabled", true)).also { require(it.validationError() == null) }
             }.also { list -> require(list.map { it.id }.distinct().size == list.size) }
         }.getOrElse { AdRuleSet.defaultRules }
-        if (!prefs.getBoolean(PROMOTION_MIGRATED, false)) {
-            // Migrate once only. Preserve edited/off rules, deliberately empty lists and capacity limits.
-            if (raw != null && rules.isNotEmpty() && rules.size < MAX_RULES &&
-                rules.none { it.id == "builtin_promotion_card" }) {
-                val added = AdRuleSet.defaultRules.single { it.id == "builtin_promotion_card" }
-                    .copy(enabled = rules.any { it.enabled })
-                rules = rules + added
-                raw = encode(rules)
-            }
-            prefs.edit().putBoolean(PROMOTION_MIGRATED, true).apply {
-                if (raw != null) putString("ad_rules_v1", raw)
-            }.apply()
-        }
-        if (!prefs.getBoolean(PROMO_CTA_MIGRATED, false)) {
-            // 一次性追加新增的推广卡片行动按钮规则；保留用户编辑、关闭状态、刻意清空与容量上限，不复活已删除规则。
-            if (raw != null && rules.isNotEmpty() && rules.size < MAX_RULES) {
-                val anyEnabled = rules.any { it.enabled }
-                for (builtin in AdRuleSet.defaultRules) {
-                    if (builtin.evidence == RuleEvidence.PROMOTION && builtin.id != "builtin_promotion_card" &&
-                        rules.none { it.id == builtin.id } && rules.size < MAX_RULES) {
-                        rules = rules + builtin.copy(enabled = anyEnabled)
-                    }
+        val pending = migrations.filterKeys { !prefs.getBoolean(it, false) }
+        if (pending.isNotEmpty()) {
+            val editor = prefs.edit()
+            if (raw != null && rules.isNotEmpty()) {
+                val enabled = rules.any { it.enabled }
+                val existing = rules.mapTo(mutableSetOf()) { it.id }
+                val additions = pending.values.flatten().filter(existing::add).take(MAX_RULES - rules.size)
+                if (additions.isNotEmpty()) {
+                    rules = rules + additions.map { id -> AdRuleSet.defaultRules.single { it.id == id }.copy(enabled = enabled) }
+                    raw = encode(rules)
+                    editor.putString("ad_rules_v1", raw)
                 }
-                raw = encode(rules)
             }
-            prefs.edit().putBoolean(PROMO_CTA_MIGRATED, true).apply {
-                if (raw != null) putString("ad_rules_v1", raw)
-            }.apply()
-        }
-        if (!prefs.getBoolean(LANDSCAPE_RULES_MIGRATED, false)) {
-            // 一次性追加横屏提示规则；与既有迁移一致，保留用户编辑、关闭状态、刻意清空与容量上限。
-            if (raw != null && rules.isNotEmpty() && rules.size < MAX_RULES) {
-                val anyEnabled = rules.any { it.enabled }
-                for (builtin in AdRuleSet.defaultRules) {
-                    if (builtin.id in LANDSCAPE_RULE_IDS &&
-                        rules.none { it.id == builtin.id } && rules.size < MAX_RULES) {
-                        rules = rules + builtin.copy(enabled = anyEnabled)
-                    }
-                }
-                raw = encode(rules)
-            }
-            prefs.edit().putBoolean(LANDSCAPE_RULES_MIGRATED, true).apply {
-                if (raw != null) putString("ad_rules_v1", raw)
-            }.apply()
-        }
-        if (!prefs.getBoolean(LIVE_WATCH_MIGRATED, false)) {
-            // 一次性追加「点击观看直播」直播引流规则；保留用户编辑、关闭状态、刻意清空与容量上限，不复活已删除规则。
-            if (raw != null && rules.isNotEmpty() && rules.size < MAX_RULES) {
-                val anyEnabled = rules.any { it.enabled }
-                for (builtin in AdRuleSet.defaultRules) {
-                    if (builtin.id in LIVE_WATCH_RULE_IDS &&
-                        rules.none { it.id == builtin.id } && rules.size < MAX_RULES) {
-                        rules = rules + builtin.copy(enabled = anyEnabled)
-                    }
-                }
-                raw = encode(rules)
-            }
-            prefs.edit().putBoolean(LIVE_WATCH_MIGRATED, true).apply {
-                if (raw != null) putString("ad_rules_v1", raw)
-            }.apply()
-        }
-        if (!prefs.getBoolean(COLLECTION_RULES_MIGRATED, false)) {
-            // 一次性追加抖音“合集”改版后的短剧入口与提示文案；与既有迁移一致，
-            // 保留用户编辑、关闭状态、刻意清空与容量上限，不复活已删除规则。
-            if (raw != null && rules.isNotEmpty() && rules.size < MAX_RULES) {
-                val anyEnabled = rules.any { it.enabled }
-                for (builtin in AdRuleSet.defaultRules) {
-                    if (builtin.id in COLLECTION_RULE_IDS &&
-                        rules.none { it.id == builtin.id } && rules.size < MAX_RULES) {
-                        rules = rules + builtin.copy(enabled = anyEnabled)
-                    }
-                }
-                raw = encode(rules)
-            }
-            prefs.edit().putBoolean(COLLECTION_RULES_MIGRATED, true).apply {
-                if (raw != null) putString("ad_rules_v1", raw)
-            }.apply()
+            pending.keys.forEach { editor.putBoolean(it, true) }
+            editor.apply()
         }
         return AdRuleSet.create(rules).also { cachedRaw = raw; cached = it }
     }
@@ -208,24 +147,23 @@ internal class AdRuleStore(context: Context) {
         require(rules.size <= MAX_RULES) { "最多保存 $MAX_RULES 条规则" }
         require(rules.map { it.id }.distinct().size == rules.size) { "规则编号重复" }
         rules.forEach { require(it.validationError() == null) { it.validationError()!! } }
-        prefs.edit().putString("ad_rules_v1", encode(rules))
-            .putBoolean(PROMOTION_MIGRATED, true).putBoolean(PROMO_CTA_MIGRATED, true)
-            .putBoolean(LANDSCAPE_RULES_MIGRATED, true).putBoolean(LIVE_WATCH_MIGRATED, true)
-            .putBoolean(COLLECTION_RULES_MIGRATED, true).apply()
+        val editor = prefs.edit().putString("ad_rules_v1", encode(rules))
+        migrations.keys.forEach { editor.putBoolean(it, true) }
+        editor.apply()
         cached = null
     }
 
     fun reset() = save(AdRuleSet.defaultRules)
 
     companion object {
-        private const val PROMOTION_MIGRATED = "promotion_card_rules_migrated_v1"
-        private const val PROMO_CTA_MIGRATED = "promo_cta_rules_migrated_v1"
-        private const val LANDSCAPE_RULES_MIGRATED = "landscape_rules_migrated_v1"
-        private const val COLLECTION_RULES_MIGRATED = "collection_rules_migrated_v1"
-        private val LANDSCAPE_RULE_IDS = setOf("builtin_continue_video", "builtin_unlock_next")
-        private const val LIVE_WATCH_MIGRATED = "live_watch_rule_migrated_v1"
-        private val LIVE_WATCH_RULE_IDS = setOf("builtin_live_watch")
-        private val COLLECTION_RULE_IDS = setOf("builtin_continue_collection", "builtin_wait_continue")
+        private val migrations = mapOf(
+            "promotion_card_rules_migrated_v1" to listOf("builtin_promotion_card"),
+            "promo_cta_rules_migrated_v1" to listOf("builtin_promo_download", "builtin_promo_open", "builtin_promo_install"),
+            "landscape_rules_migrated_v1" to listOf("builtin_continue_video", "builtin_unlock_next"),
+            "live_watch_rule_migrated_v1" to listOf("builtin_live_watch"),
+            "collection_rules_migrated_v1" to listOf("builtin_continue_collection", "builtin_wait_continue"),
+            "vip_promo_migrated_v1" to listOf("builtin_vip_promo")
+        )
         const val MAX_RULES = 24
         fun encode(rules: List<AdRule>): String = JSONArray().apply {
             rules.forEach { rule -> put(JSONObject().put("id", rule.id).put("name", rule.name)

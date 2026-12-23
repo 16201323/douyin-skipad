@@ -36,6 +36,34 @@ class AdLayoutRegressionTest {
         shadowOf(root).addChild(node(pkg, "短剧 · 示例剧名 · 138集全 免费", scaled(35, 2630, 1010, 2750)))
     }
 
+    @Test fun captionAndNegativeExamplesSurviveResourceNameChanges() {
+        val pkg = packages.first()
+        for (text in listOf("精彩剧情推荐 广告 展开", "这个视频不是广告", "普通介绍 展开")) {
+            val root = player(pkg)
+            val caption = node(pkg, text, Rect(42, 2249, 914, 2406))
+            shadowOf(root).addChild(caption)
+            val expected = AdDetector.inspectFocused(root, pkg)!!
+            assertEquals(text.startsWith("精彩"), expected.isAd)
+            for (name in listOf("vip", "comment_list", "desc", "j0f")) {
+                caption.viewIdResourceName = "$pkg:id/$name"
+                assertEquals(expected, AdDetector.inspectFocused(root, pkg))
+            }
+        }
+    }
+
+    @Test fun oversizedTreeCannotProveAnAdOrItsDisappearance() {
+        val pkg = packages.first()
+        val root = player(pkg)
+        shadowOf(root).addChild(node(pkg, "上滑继续观看短剧", Rect(100, 2100, 500, 2200)))
+        var parent = root
+        repeat(62) {
+            val child = node(pkg, "", Rect(0, 0, 1240, 2772))
+            shadowOf(parent).addChild(child)
+            parent = child
+        }
+        assertNull(AdDetector.inspectFocused(root, pkg))
+    }
+
     @Test fun mergedLiveBadgesKeepTheCombinedContextRequirement() {
         for (pkg in packages) for (badge in listOf("直播中", "直播中 你的关注", "直播中 有某地可用门店")) {
             val root = player(pkg)

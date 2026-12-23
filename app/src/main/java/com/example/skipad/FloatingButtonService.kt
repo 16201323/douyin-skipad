@@ -90,8 +90,6 @@ class FloatingButtonService : Service() {
 
     private var isStealth = false           // 是否隐身（收起）状态
     private var normalX = 0                 // 收起前的 x 坐标（恢复位置用，修 Bug1）
-    private var normalWidth = 0             // 收起前的宽度（恢复尺寸用）
-    private var normalHeight = 0            // 收起前的高度（恢复尺寸用）
     private var screenWidth = 0
 
     private val handler = Handler(Looper.getMainLooper())
@@ -102,7 +100,7 @@ class FloatingButtonService : Service() {
     // 最近一次检测线程确认的已启用目标 App；主线程据此自适应轮询间隔，避免主线程读节点。
     @Volatile private var lastTargetApp: String? = null
     // 上次全量扫描命中的目标窗口 ID；布局事件据此做廉价复选，选中窗口未变则跳过全量扫描。
-    @Volatile private var lastSelectedWindowId: Int? = null
+    @Volatile private var lastSelectedScope: String? = null
     private val interactionGeneration = AtomicLong(0L)
     private var dragFramePending = false
     private val dragPositionFrame = Runnable {
@@ -780,39 +778,30 @@ class FloatingButtonService : Service() {
 
     private fun tryAutoSkip(cause: String) {
         val generation = interactionGeneration.get()
-        val target = ForegroundAppResolver.current(this)
         if (!canContinueSkip(true, generation)) {
             adGate.cancelCandidate()
             return
         }
-        // 布局/内容分层：布局事件只重新确认选中窗口几何（毫秒级，不遍历节点树）；
-        // 选中窗口与上次全量扫描一致时直接跳过全量扫描——内容未变时结果必然相同。
-        // 复选失败（返回 null）或窗口变化时落入全量路径，保持原有状态记录与日志语义。
-        if (cause == "event-window" && target != null) {
-            val selection = SkipAdAccessibilityService.revalidateTarget()
-            if (selection != null && selection.second == target &&
-                selection.first == lastSelectedWindowId) return
-        }
-        if (!SkipAdAccessibilityService.isRunning() || target == null ||
-            !ConfigManager.get(this).isAppEnabled(target)) {
-            val unavailable = when {
-                !SkipAdAccessibilityService.isRunning() -> "无障碍尚未连接，无法自动识别"
-                target == null -> "未发现可操作的目标应用窗口，未执行识别"
-                else -> "当前不在已启用的目标应用，未执行识别"
-            }
+        val start = SystemClock.uptimeMillis()
+        val previous = if (cause == "event-window") lastSelectedScope else null
+        val scan = if (ForegroundAppResolver.interactive(this)) SkipAdAccessibilityService.scanVisible(previous) else null
+        if (scan == null) {
+            val unavailable = if (SkipAdAccessibilityService.isRunning()) "未发现可操作的目标应用窗口，未执行识别"
+                else "无障碍尚未连接，无法自动识别"
             if (lastEvidenceSummary != unavailable) {
                 lastEvidenceSummary = unavailable
                 RecognitionHistory.record(this, "识别状态", unavailable)
             }
             lastTargetApp = null
+            lastSelectedScope = null
             adGate.cancelCandidate()
             return
         }
+        if (scan.unchanged) return
+        val target = scan.target
         lastTargetApp = target
-        val start = SystemClock.uptimeMillis()
-        val observation = SkipAdAccessibilityService.observeEvidence(target)
-        // 记录本次全量扫描命中的窗口；观测失败时保留旧值，避免事件风暴中反复重置快速路径。
-        lastSelectedWindowId = observation?.windowId ?: lastSelectedWindowId
+        val observation = scan.observation
+        lastSelectedScope = observation?.scope
         val now = SystemClock.uptimeMillis()
         if (!canContinueSkip(true, generation)) {
             adGate.cancelCandidate()
@@ -838,117 +827,51 @@ class FloatingButtonService : Service() {
         pollingStarted && !interactionActive && generation == interactionGeneration.get() &&
             (!automatic || ConfigManager.get(this).autoSkip)
 
-    /**
-     * 进入收起状态：变成小长方形贴边显示（不再藏 2/3 + 变透明）
-     */
     private fun enterStealth() {
         flushDragPosition()
-        val button = floatingView ?: return
-        val lp = layoutParams ?: return
-        val density = resources.displayMetrics.density
-
-        // 保存当前位置和尺寸，恢复时还原（修 Bug1：旧逻辑恢复时不还原，导致按钮停在边缘/尺寸错乱）
-        normalX = lp.x
-        normalWidth = lp.width
-        normalHeight = lp.height
-
-        // 收起态小长方形尺寸：竖条，宽 10dp、高 55dp（加大以便曲面屏边缘好点中恢复）
-        val rectWidth = (10 * density).toInt()
-        val rectHeight = (55 * density).toInt()
-
-        // 判断按钮在屏幕左半还是右半，决定贴哪边（跟随当前位置）
-        val centerX = screenWidth / 2
-        val currentCenterX = screenWidth - lp.x - lp.width / 2
-
-        lp.width = rectWidth
-        lp.height = rectHeight
-
-        if (currentCenterX > centerX) {
-            // 靠右 → 贴右边缘（gravity 含 END，x=0 即右边缘贴屏幕右边）
-            lp.x = 0
-        } else {
-            // 靠左 → 贴左边缘（END gravity 下 x = 屏宽 - 条宽，使左边缘贴屏幕左边）
-            lp.x = screenWidth - rectWidth
-        }
-        // 垂直方向由 gravity CENTER_VERTICAL 保证居中，y 保持不变
-
-        // 切换为收起态绘制：半透明圆角小长方形（透明度由 onDraw 内部控制）
-        button.setCollapsed(true)
-        button.alpha = 1.0f
-
-        isStealth = true
-        windowManager.updateViewLayout(button, lp)
-        Toast.makeText(this, "已收起，点击恢复", Toast.LENGTH_SHORT).show()
-        Log.d(TAG, "进入收起状态(小长方形)")
+        setCollapsed(true)
     }
 
-    /**
-     * 从收起状态恢复：还原位置、尺寸和正常绘制
-     */
-    private fun restoreFromStealth() {
-        val button = floatingView ?: return
-        val lp = layoutParams ?: return
+    private fun restoreFromStealth() = setCollapsed(false)
 
-        // 恢复收起前的位置和尺寸
-        lp.x = normalX
-        lp.width = normalWidth
-        lp.height = normalHeight
-        button.alpha = 1.0f
-        // 恢复正常按钮绘制（不再画小长方形）
-        button.setCollapsed(false)
-
-        isStealth = false
-        windowManager.updateViewLayout(button, lp)
-        Log.d(TAG, "恢复正常状态")
-    }
-
-    /**
-     * 刷新按钮样式（配置变更后调用）
-     */
     private fun refreshButtonStyle() {
-        val button = floatingView ?: return
-        val config = ConfigManager.get(this)
-        val density = resources.displayMetrics.density
-
-        // 触发 FloatingView 重绘：内部 onDraw 会读取最新配置（颜色/形状/文字/内容模式/图片）
-        button.updateConfig()
-
-        // 更新固定宽高（尺寸变化时需要更新 LayoutParams）
-        val sizePx = (config.buttonSize * density).toInt()
-        layoutParams?.width = sizePx
-        layoutParams?.height = sizePx
-        // 配置变更视为退出收起态，恢复正常绘制（否则尺寸变了但还画小长方形）
-        button.setCollapsed(false)
-        layoutParams?.let { windowManager.updateViewLayout(button, it) }
-
-        isStealth = false
-        Log.d(TAG, "按钮样式已刷新")
+        floatingView?.updateConfig()
+        setCollapsed(false)
     }
 
-    /**
-     * 按独立的显示意愿维护手动按钮；按钮关闭或权限撤回均不停止自动检测。
-     */
+    private fun setCollapsed(collapsed: Boolean) {
+        val button = floatingView ?: return
+        val lp = layoutParams ?: return
+        val density = resources.displayMetrics.density
+        if (collapsed) {
+            normalX = lp.x
+            val right = screenWidth - lp.x - lp.width / 2 > screenWidth / 2
+            lp.width = (10 * density).toInt()
+            lp.height = (55 * density).toInt()
+            // END gravity puts x=0 at the right edge.
+            lp.x = if (right) 0 else screenWidth - lp.width
+            Toast.makeText(this, "已收起，点击恢复", Toast.LENGTH_SHORT).show()
+        } else {
+            if (isStealth) lp.x = normalX
+            lp.width = (ConfigManager.get(this).buttonSize * density).toInt()
+            lp.height = lp.width
+        }
+        isStealth = collapsed
+        button.setCollapsed(collapsed)
+        button.alpha = 1f
+        windowManager.updateViewLayout(button, lp)
+    }
+
     private fun checkShouldShow() {
         if (!ConfigManager.get(this).floatingEnabled || !Settings.canDrawOverlays(this)) {
             removeFloatingButton()
             return
         }
-        // 用户决定：悬浮窗启动后永久显示，不再随前台应用切换而隐藏。
-        // 因此 shouldShow 恒为 true，不做任何前台检测与隐藏判断。
-        // 同时每次轮询都校验 View 的真实挂载状态：若被系统意外移除（isAttachedToWindow=false），
-        // 立即重建，保证悬浮窗始终可见（解决部分 ROM 切换前台时回收 overlay 导致消失的问题）。
-        val isAttached = floatingView?.isAttachedToWindow == true
-        if (!isAttached) {
-            Log.d(TAG, "永久显示: View未挂载(引用=${floatingView != null})，执行重建")
-            if (!showFloatingButton()) {
-                Log.w(TAG, "悬浮按钮不可用，自动识别继续运行")
-                return
-            }
+        if (floatingView?.isAttachedToWindow != true && !showFloatingButton()) {
+            Log.w(TAG, "悬浮按钮不可用，自动识别继续运行")
+            return
         }
-        // 确保 View 可见（即使之前被设为 GONE 也恢复）
-        if (floatingView?.visibility != View.VISIBLE) {
-            floatingView?.visibility = View.VISIBLE
-        }
+        floatingView?.visibility = View.VISIBLE
     }
 
     private fun removeFloatingButton() {

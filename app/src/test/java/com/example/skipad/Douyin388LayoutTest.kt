@@ -31,6 +31,7 @@ class Douyin388LayoutTest {
             while (parser.eventType != org.xmlpull.v1.XmlPullParser.START_TAG) parser.next()
             parser.getAttributeIntValue("http://schemas.android.com/apk/res/android", "accessibilityFlags", 0)
         }
+        assertEquals(0, flags and AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS)
         assertTrue("Runtime services must see the same structural views as diagnostic captures",
             flags and AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS != 0)
     }
@@ -143,14 +144,31 @@ class Douyin388LayoutTest {
     }
 
     @Test fun commentsSearchAndInputPanelsPreventPromotionActions() {
-        for (id in listOf("comment_list", "search_results", "vip_panel")) {
+        for (panel in listOf("评论列表", "搜索结果", "会员权益")) {
             val page = page()
-            page.outer.viewIdResourceName = "$pkg:id/$id"
+            page.outer.contentDescription = panel
             assertFalse(AdDetector.inspectFocused(page.root, pkg)!!.isAd)
         }
         val page = page()
         page.submit.isEditable = true; page.submit.isFocused = true
         assertFalse(AdDetector.inspectFocused(page.root, pkg)!!.isAd)
+    }
+
+    @Test fun resourceNamesHaveNoEffectOnCardOrPanel() {
+        val page = page(capturedDepth = true)
+        val reference = AdDetector.inspectFocused(page.root, pkg)!!
+        assertTrue(reference.isAd)
+        fun rename(node: AccessibilityNodeInfo, prefix: String?) {
+            node.viewIdResourceName = prefix?.let { "$pkg:id/$it" + kotlin.random.Random.nextInt(99999) }
+            repeat(node.childCount) { rename(node.getChild(it), prefix) }
+        }
+        for (prefix in listOf(null, "comment_list", "vip", "random")) {
+            rename(page.root, prefix)
+            assertEquals(reference, AdDetector.inspectFocused(page.root, pkg))
+            page.outer.contentDescription = "搜索结果"
+            assertFalse(AdDetector.inspectFocused(page.root, pkg)!!.isAd)
+            page.outer.contentDescription = null
+        }
     }
 
     @Test fun crossWindowCardIsRejected() {

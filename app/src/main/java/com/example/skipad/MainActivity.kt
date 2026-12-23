@@ -17,12 +17,10 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.FrameLayout
 import android.widget.ScrollView
-import android.widget.CompoundButton
 import android.content.res.Configuration
 import android.content.res.ColorStateList
 import android.os.Handler
@@ -30,7 +28,6 @@ import android.os.Looper
 import androidx.appcompat.widget.SwitchCompat
 import android.app.ActivityManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.widget.ImageView
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
@@ -69,7 +66,6 @@ class MainActivity : AppCompatActivity() {
     private var statusDetail: TextView? = null
     private var statusBadge: TextView? = null
     private var automaticToggle: SwitchCompat? = null
-    private var automaticToggleListener: CompoundButton.OnCheckedChangeListener? = null
     private var todayCountView: TextView? = null
     private var weekCountView: TextView? = null
     private var readinessText: TextView? = null
@@ -81,19 +77,10 @@ class MainActivity : AppCompatActivity() {
             uiHandler.postDelayed(this, 1500L)
         }
     }
-    private var waitingForNotificationPermission = false
-    private var waitingForOverlayPermission = false
-    private var waitingForUsageStatsPermission = false
-    private var waitingForAccessibilityPermission = false
+    private var pendingPermission: String? = null
 
     // 独立的悬浮窗显示开关，从设置返回后同步授权与显示意愿。
-    private var floatingToggle: CompoundButton? = null
-    // 跳过统计展示（成员变量，便于 onResume 时刷新最新数字）
-    private var statsView: TextView? = null
-    // 权限状态展示（成员变量，从系统设置返回后需立即刷新，否则一直显示旧的 ❌）
-    private var permStatusView: TextView? = null
-    // 显示悬浮窗开关的监听器，与自动跳过分开保存。
-    private var floatingToggleListener: CompoundButton.OnCheckedChangeListener? = null
+    private var floatingToggle: SwitchCompat? = null
     private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     // ===== 图片模式相关 =====
@@ -165,18 +152,8 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         appSelector?.let { renderAppSelector(it, config.refreshTargetApps(force = true)) }
         AppUpdateScheduler.onAppOpened(this)
-        // 从抖音自动跳过后返回本页，刷新统计数字（今日/本周可能已增加）
-        refreshStatsView()
-        // 从系统设置返回，刷新权限状态（否则无障碍已开却仍显示 ❌）
-        refreshPermissionStatus()
         // 授权齐全时打开 App 即启动；主动暂停保留，不因返回首页重新打开。
         checkAndProceed()
-        // 刷新复选框状态
-        floatingToggle?.let { cb ->
-            cb.setOnCheckedChangeListener(null)
-            cb.isChecked = config.floatingEnabled
-            cb.setOnCheckedChangeListener(floatingToggleListener)
-        }
         refreshRuntimeUi()
         uiHandler.removeCallbacks(statusTick)
         uiHandler.postDelayed(statusTick, 1500L)
@@ -204,56 +181,24 @@ class MainActivity : AppCompatActivity() {
      */
     private fun checkAndProceed() {
         if (!config.autoSkip && !config.floatingEnabled) return
+        fun request(name: String, message: String, open: () -> Unit) {
+            if (pendingPermission == name) return
+            pendingPermission = name
+            showPermissionDialog("需要开启「$name」", message, "去开启", open)
+        }
         when {
-            !isNotificationListenerEnabled() -> {
-                if (!waitingForNotificationPermission) {
-                    waitingForNotificationPermission = true
-                    showPermissionDialog(
-                        "需要开启「通知使用权」",
-                        "本功能需要获取短剧 App 的播放控制权来跳过广告。\n\n请在接下来的页面中，找到「抖音跳广告助手」并开启开关。",
-                        "去开启"
-                    ) { openNotificationListenerSettings() }
-                }
-            }
-            config.autoSkip && !isAccessibilityServiceEnabled() && !SkipAdAccessibilityService.isRunning() -> {
-                waitingForNotificationPermission = false
-                if (!waitingForAccessibilityPermission) {
-                    waitingForAccessibilityPermission = true
-                    showPermissionDialog("需要开启「无障碍服务」",
-                        "自动跳过需要读取目标应用中的广告提示，不需要显示悬浮按钮。", "去开启") { openAccessibilitySettings() }
-                }
-            }
+            !isNotificationListenerEnabled() -> request("通知使用权",
+                "请在系统设置中开启「抖音跳广告助手」，以便控制短剧播放。", ::openNotificationListenerSettings)
+            config.autoSkip && !isAccessibilityServiceEnabled() && !SkipAdAccessibilityService.isRunning() ->
+                request("无障碍服务", "自动跳过需要读取目标应用中的广告提示，不需要显示悬浮按钮。", ::openAccessibilitySettings)
             config.floatingEnabled && !canDrawOverlays() -> {
-                // 悬浮按钮授权不阻塞已具备权限的自动跳过。
                 if (config.autoSkip) syncWorker()
-                waitingForNotificationPermission = false
-                if (!waitingForOverlayPermission) {
-                    waitingForOverlayPermission = true
-                    showPermissionDialog(
-                        "需要开启「悬浮窗权限」",
-                        "需要在屏幕上显示一个「跳过」按钮。\n\n请在接下来的页面中允许本应用显示在其他应用上层。",
-                        "去开启"
-                    ) { openOverlaySettings() }
-                }
+                request("悬浮窗权限", "请允许本应用显示在其他应用上层，以显示跳过按钮。", ::openOverlaySettings)
             }
-            !config.autoSkip && !hasUsageStatsPermission() && !SkipAdAccessibilityService.isRunning() -> {
-                waitingForNotificationPermission = false
-                waitingForOverlayPermission = false
-                if (!waitingForUsageStatsPermission) {
-                    waitingForUsageStatsPermission = true
-                    showPermissionDialog(
-                        "需要开启「使用情况访问」",
-                        "手动跳过时需要确认当前正在使用的应用，避免控制后台播放器。若已启用无障碍服务则不需要此权限。\n\n请在接下来的页面中，找到「抖音跳广告助手」并开启开关。",
-                        "去开启"
-                    ) { openUsageAccessSettings() }
-                }
-            }
+            !config.autoSkip && !hasUsageStatsPermission() && !SkipAdAccessibilityService.isRunning() ->
+                request("使用情况访问", "手动跳过需要确认前台应用，避免控制后台播放器。启用无障碍服务后可免除此权限。", ::openUsageAccessSettings)
             else -> {
-                waitingForNotificationPermission = false
-                waitingForOverlayPermission = false
-                waitingForUsageStatsPermission = false
-                waitingForAccessibilityPermission = false
-                // 仅恢复用户期望的运行状态，主动停止后不自动重启。
+                pendingPermission = null
                 syncWorker()
             }
         }
@@ -307,28 +252,6 @@ class MainActivity : AppCompatActivity() {
      */
     private fun isAccessibilityServiceEnabled(): Boolean = SkipAdAccessibilityService.isConfigured(this)
 
-    /**
-     * 构建统计文案：今日 / 本周已跳过条数
-     */
-    private fun buildStatsText(): String {
-        val today = config.getTodaySkipCount()
-        val week = config.getWeekSkipCount()
-        return "今日已跳过 $today 条   ·   本周已跳过 $week 条"
-    }
-
-    /** 刷新统计展示（onResume 时调用，反映自动跳过的最新累计） */
-    private fun refreshStatsView() {
-        statsView?.text = buildStatsText()
-    }
-
-    /** 刷新权限状态展示（从系统设置返回 App 时调用，解决 ❌ 不更新的问题） */
-    private fun refreshPermissionStatus() {
-        permStatusView?.text = buildPermissionStatus()
-    }
-
-    /**
-     * 构建完整界面
-     */
     private fun buildUI() {
         window.statusBarColor = ui.background
         window.navigationBarColor = ui.surface
@@ -358,7 +281,7 @@ class MainActivity : AppCompatActivity() {
         floatingPreview = null
         imagePreview = null
         imageOptions = null
-        statusTitle = null; statusDetail = null; statusBadge = null; automaticToggle = null; automaticToggleListener = null
+        statusTitle = null; statusDetail = null; statusBadge = null; automaticToggle = null
         todayCountView = null; weekCountView = null; readinessText = null
         permissionRefreshers.clear()
         pageHost.removeAllViews()
@@ -452,24 +375,6 @@ class MainActivity : AppCompatActivity() {
         hero.addView(ui.space(9))
         hero.addView(statusDetail)
         hero.addView(ui.space(4))
-        val automaticRow = ui.row().apply { tag = "service_toggle" }
-        val automaticWords = ui.column()
-        automaticWords.addView(ui.label("自动跳过", 17f, medium = true))
-        automaticWords.addView(ui.space(5))
-        automaticWords.addView(ui.label("识别广告后自动尝试跳过", 12f, ui.secondary))
-        automaticRow.addView(automaticWords, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = ui.dp(12) })
-        automaticToggle = SwitchCompat(this).apply {
-            tag = "auto_skip_toggle"; contentDescription = "自动跳过"
-            minimumHeight = ui.dp(48); isChecked = config.autoSkip
-        }
-        automaticToggleListener = CompoundButton.OnCheckedChangeListener { _, checked ->
-            config.autoSkip = checked
-            if (checked) checkAndProceed() else syncWorker()
-            refreshRuntimeUi()
-            uiHandler.postDelayed({ refreshRuntimeUi() }, 300L)
-        }
-        automaticToggle!!.setOnCheckedChangeListener(automaticToggleListener)
-        automaticRow.addView(automaticToggle)
         hero.addView(ui.space(8))
         hero.addView(ui.button("检查权限") { showPage(3) }.apply { tag = "check_permissions" }, LinearLayout.LayoutParams(-1, -2))
         parent.addView(hero)
@@ -497,31 +402,42 @@ class MainActivity : AppCompatActivity() {
         values.addView(week.first, LinearLayout.LayoutParams(0, -2, 1f))
         stats.addView(values)
 
-        val automatic = ui.card()
-        automatic.addView(automaticRow)
-        automatic.addView(ui.divider())
-        val row = ui.row()
-        val words = ui.column()
-        words.addView(ui.label("显示悬浮窗", 17f, medium = true))
-        words.addView(ui.space(5))
-        words.addView(ui.label("可选手动按钮，独立控制", 12f, ui.secondary))
-        row.addView(words, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = ui.dp(12) })
-        val toggle = SwitchCompat(this).apply {
-            isChecked = config.floatingEnabled
-            contentDescription = "显示悬浮窗"
-            tag = "floating_toggle"
-            minimumHeight = ui.dp(48)
-            buttonTintList = ColorStateList.valueOf(ui.accent)
+        val controls = ui.card()
+        fun toggle(title: String, summary: String, key: String, read: () -> Boolean, change: (Boolean) -> Unit): SwitchCompat {
+            val row = ui.row()
+            val words = ui.column()
+            words.addView(ui.label(title, 17f, medium = true))
+            words.addView(ui.space(5))
+            words.addView(ui.label(summary, 12f, ui.secondary))
+            row.addView(words, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = ui.dp(12) })
+            val button = SwitchCompat(this).apply {
+                tag = key
+                contentDescription = title
+                minimumHeight = ui.dp(48)
+                isChecked = read()
+                buttonTintList = ColorStateList.valueOf(ui.accent)
+                setOnCheckedChangeListener { _, checked ->
+                    if (checked != read()) {
+                        change(checked)
+                        refreshRuntimeUi()
+                    }
+                }
+            }
+            row.addView(button)
+            controls.addView(row)
+            return button
         }
-        floatingToggle = toggle
-        floatingToggleListener = CompoundButton.OnCheckedChangeListener { _, checked ->
-            if (checked) startFloatingButton() else stopFloatingButton()
-            refreshRuntimeUi()
+        automaticToggle = toggle("自动跳过", "识别广告后自动尝试跳过", "auto_skip_toggle", { config.autoSkip }) {
+            config.autoSkip = it
+            if (it) checkAndProceed() else syncWorker()
+            uiHandler.postDelayed({ refreshRuntimeUi() }, 300L)
         }
-        toggle.setOnCheckedChangeListener(floatingToggleListener)
-        row.addView(toggle)
-        automatic.addView(row)
-        parent.addView(automatic)
+        controls.getChildAt(0).tag = "service_toggle"
+        controls.addView(ui.divider())
+        floatingToggle = toggle("显示悬浮窗", "可选手动按钮，独立控制", "floating_toggle", { config.floatingEnabled }) {
+            if (it) startFloatingButton() else stopFloatingButton()
+        }
+        parent.addView(controls)
         parent.addView(stats)
 
         parent.addView(ui.label("支持大窗口及可操作小窗；失焦时也可识别。", 11f, ui.secondary).apply { gravity = Gravity.CENTER })
@@ -720,7 +636,7 @@ class MainActivity : AppCompatActivity() {
         val valueView = ui.label(format(value), 12f, ui.accent, true)
         line.addView(valueView)
         parent.addView(line)
-        parent.addView(createSeekBar(value, max, min) {
+        parent.addView(ui.slider(value, max, min) {
             valueView.text = format(it)
             changed(it)
         }.apply { contentDescription = title }, LinearLayout.LayoutParams(-1, ui.dp(48)))
@@ -736,29 +652,19 @@ class MainActivity : AppCompatActivity() {
         val automaticRunning = running && config.autoSkip && basicReady
         statusBadge?.text = if (automaticRunning) "●  运行中" else if (!config.autoSkip) "○  已关闭" else "○  待就绪"
         statusBadge?.setTextColor(if (automaticRunning) ui.accent else ui.secondary)
-        statusTitle?.text = when {
-            !config.autoSkip -> "自动跳过已关闭"
-            !notificationReady -> "等待通知使用权"
-            !accessibilityReady && isAccessibilityServiceEnabled() -> "无障碍服务未连接"
-            !accessibilityReady -> "等待无障碍授权"
-            automaticRunning -> "自动跳过运行中"
-            else -> "等待权限与服务就绪"
+        val (title, detail) = when {
+            !config.autoSkip -> "自动跳过已关闭" to "开启后自动识别广告，关闭界面也会记住开关状态。"
+            !notificationReady -> "等待通知使用权" to "点击检查权限，开启通知使用权后才能控制播放器。"
+            !accessibilityReady && isAccessibilityServiceEnabled() ->
+                "无障碍服务未连接" to "已获得无障碍授权，但服务尚未连接。请检查系统中的服务状态。"
+            !accessibilityReady -> "等待无障碍授权" to "点击检查权限，开启无障碍服务后才能识别广告。"
+            automaticRunning -> "自动跳过运行中" to "无需悬浮按钮，进入已选择的应用即可使用。"
+            else -> "等待权限与服务就绪" to "后台服务尚未运行，请重试或检查系统后台限制。"
         }
-        statusDetail?.text = when {
-            !config.autoSkip -> "开启后自动识别广告；关闭界面也会记住开关状态。"
-            !notificationReady -> "点击检查权限，开启通知使用权后才能控制播放器。"
-            !accessibilityReady && isAccessibilityServiceEnabled() -> "已获得无障碍授权，但服务尚未连接。请检查系统中的服务状态。"
-            !accessibilityReady -> "点击检查权限，开启无障碍服务后才能识别广告。"
-            automaticRunning -> "无需悬浮按钮，进入已选择的应用即可使用。"
-            else -> "后台服务尚未运行，请重试或检查系统后台限制。"
-        }
-        automaticToggle?.let { toggle ->
-            if (toggle.isChecked != config.autoSkip) {
-                toggle.setOnCheckedChangeListener(null)
-                toggle.isChecked = config.autoSkip
-                toggle.setOnCheckedChangeListener(automaticToggleListener)
-            }
-        }
+        statusTitle?.text = title
+        statusDetail?.text = detail
+        automaticToggle?.isChecked = config.autoSkip
+        floatingToggle?.isChecked = config.floatingEnabled
         todayCountView?.text = config.getTodaySkipCount().toString()
         weekCountView?.text = config.getWeekSkipCount().toString()
         readinessText?.text = when {
@@ -815,26 +721,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 创建滑块
-     */
-    private fun createSeekBar(value: Int, max: Int, min: Int = 0, onChanged: (Int) -> Unit): SeekBar {
-        return SeekBar(this).apply {
-            this.max = max - min
-            progress = value - min
-            thumbTintList = ColorStateList.valueOf(ui.accent)
-            progressTintList = ColorStateList.valueOf(ui.accent)
-            progressBackgroundTintList = ColorStateList.valueOf(ui.line)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) onChanged(progress + min)
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        }
-    }
-
-    /**
      * 创建形状选择器
      */
     private fun createShapeSelector(): View {
@@ -845,19 +731,11 @@ class MainActivity : AppCompatActivity() {
         }
         val container = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         // 形状列表：直接画出对应图形作为预览（不再显示文字），与真实悬浮窗一致
-        val shapes = listOf(
-            ConfigManager.SHAPE_CIRCLE,
-            ConfigManager.SHAPE_ROUND_RECT,
-            ConfigManager.SHAPE_SQUARE,
-            ConfigManager.SHAPE_HEART,
-            ConfigManager.SHAPE_STAR,
-            ConfigManager.SHAPE_CLOUD,
-            ConfigManager.SHAPE_TRIANGLE
-        )
-        for (value in shapes) {
+        val names = listOf("圆形", "圆角方形", "方形", "爱心", "星形", "云朵", "三角形")
+        for (value in names.indices) {
             val preview = ShapePreviewView(this, value).apply {
                 isSelectedShape = (config.buttonShape == value)
-                contentDescription = listOf("圆形", "圆角方形", "方形", "爱心", "星形", "云朵", "三角形")[value]
+                contentDescription = names[value]
                 isFocusable = true
             }
             shapePreviews.add(preview)
@@ -1030,23 +908,8 @@ class MainActivity : AppCompatActivity() {
             imagePreview?.setImageDrawable(null)
             return
         }
-        val bmp = loadPreviewBitmap(path, 240)
+        val bmp = decodeButtonBitmap(path, 240)
         if (bmp != null) imagePreview?.setImageBitmap(bmp)
-    }
-
-    /** 降采样加载预览图（防止大图 OOM） */
-    private fun loadPreviewBitmap(path: String, targetSize: Int): Bitmap? {
-        return try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(path, bounds)
-            var sample = 1
-            while (bounds.outWidth / sample > targetSize * 2 || bounds.outHeight / sample > targetSize * 2) {
-                sample *= 2
-            }
-            BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
-        } catch (e: Exception) {
-            null
-        }
     }
 
     /** 启动裁剪界面（自由框选，不固定宽高比） */
@@ -1143,10 +1006,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle(title).setMessage(message).setCancelable(false)
             .setPositiveButton(positiveText) { _, _ -> onPositive() }
             .setNegativeButton("稍后再说") { _, _ ->
-                waitingForNotificationPermission = false
-                waitingForOverlayPermission = false
-                waitingForUsageStatsPermission = false
-                waitingForAccessibilityPermission = false
+                pendingPermission = null
             }
             .show()
     }
@@ -1228,12 +1088,4 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun isFloatingServiceRunning(): Boolean = FloatingButtonService.isRunning()
-
-    private fun buildPermissionStatus(): String {
-        val n = if (isNotificationListenerEnabled()) "✓ 已开启" else "✗ 未开启"
-        val o = if (canDrawOverlays()) "✓ 已开启" else "✗ 未开启"
-        val u = if (hasUsageStatsPermission()) "✓ 已开启" else "✗ 未开启"
-        val a = if (isAccessibilityServiceEnabled()) "✓ 已开启" else "✗ 未开启"
-        return "通知使用权: $n\n悬浮窗权限: $o\n使用情况访问: $u\n无障碍服务: $a（仅自动跳过需要）"
-    }
 }

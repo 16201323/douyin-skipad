@@ -48,19 +48,29 @@ class MultiWindowDetectionTest {
     private fun node(pkg: String, text: String, bounds: Rect) = AccessibilityNodeInfo.obtain().apply {
         packageName = pkg; this.text = text; isVisibleToUser = true; setBoundsInScreen(bounds)
     }
+    private val playerChildren = mutableMapOf<AccessibilityNodeInfo, List<AccessibilityNodeInfo>>()
     private fun player(bounds: Rect) = node(target, "", bounds).also { root ->
         fun child(text: String, y: Float) = node(target, text, Rect(bounds.left + 2, bounds.top + (bounds.height() * y).toInt(),
             bounds.right - 2, bounds.top + (bounds.height() * y).toInt() + 10))
-        shadowOf(root).addChild(child("第12集", .05f))
-        shadowOf(root).addChild(child("选集", .1f))
-        shadowOf(root).addChild(child("上滑继续看短剧", .8f))
+        val children = listOf(child("第12集", .05f), child("选集", .1f), child("上滑继续看短剧", .8f))
+        playerChildren[root] = children
+        children.forEach { shadowOf(root).addChild(it) }
     }
     private fun window(id: Int, root: AccessibilityNodeInfo, bounds: Rect, layer: Int, focus: Boolean = false) =
         AccessibilityWindowInfo.obtain().also { info ->
             shadowOf(info).apply { setId(id); setType(AccessibilityWindowInfo.TYPE_APPLICATION); setRoot(root)
                 setBoundsInScreen(bounds); setLayer(layer); setFocused(focus); setActive(focus) }
             shadowOf(root).setAccessibilityWindowInfo(info)
+            playerChildren[root]?.forEach { shadowOf(it).setAccessibilityWindowInfo(info) }
         }
+
+    @Test fun anotherWindowCannotSupplyThePrompt() {
+        val root = player(screen)
+        window(10, root, screen, 1)
+        val foreign = window(20, node(map, "", screen), screen, 2)
+        shadowOf(playerChildren.getValue(root).last()).setAccessibilityWindowInfo(foreign)
+        assertFalse(AdDetector.inspectFocused(root, target)?.isAd == true)
+    }
     @Test fun focusedMapSmallWindowDoesNotHideFullscreenAdEvidence() {
         val root = player(screen)
         val main = window(10, root, screen, 1)
