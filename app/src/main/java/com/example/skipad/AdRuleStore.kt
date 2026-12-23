@@ -57,6 +57,16 @@ internal class AdRuleSet(val rules: List<AdRule>, val version: String) {
     }
     private val matchers = rules.filter { it.enabled }.map(::Matcher)
 
+    val searchTerms by lazy {
+        val terms = linkedSetOf("退出", "返回", "反馈", "剧", "集", "广告", "直播", "展开", "评论", "搜索", "会员", "回复", "个人主页")
+        val common = listOf("滑", "下载", "打开", "观看")
+        for (matcher in matchers) {
+            val word = matcher.keyword
+            if (terms.none { word.contains(it) }) terms.add(common.firstOrNull { word.contains(it) } ?: word)
+        }
+        terms
+    }
+
     fun matching(value: String): List<AdRule> {
         val text = AdRule.normalize(value)
         if (text.isEmpty() || matchers.none { text.contains(it.keyword) }) return emptyList()

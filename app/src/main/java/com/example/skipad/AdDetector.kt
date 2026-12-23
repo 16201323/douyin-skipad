@@ -53,8 +53,37 @@ internal object AdDetector {
         fastConfirm: Boolean = false, hongguo: Boolean = ConfigManager.isKnownHongguo(target)) =
         inspectSnapshot(root, target, rules, fastConfirm, hongguo)
 
+    // 大页面只查询可见锚点与规则词。每轮重新查询，不跨轮持有节点或判定结果。
+    internal fun inspectByText(root: AccessibilityNodeInfo, target: String, rules: AdRuleSet,
+        fastConfirm: Boolean): AdObservation? {
+        if (root.packageName?.toString() != target) return null
+        val nodes = linkedSetOf<AccessibilityNodeInfo>()
+        for (word in rules.searchTerms) {
+            val hits = root.findAccessibilityNodeInfosByText(word) ?: return null
+            if (hits.size > 100) return null
+            hits.filterTo(nodes) { it.isVisibleToUser && it.windowId == root.windowId && it.packageName == root.packageName }
+            if (nodes.size > 160) return null
+        }
+        root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { if (it.isEditable) nodes.add(it) }
+        if (nodes.isEmpty()) return null
+        val checked = mutableSetOf<AccessibilityNodeInfo>()
+        for (node in nodes.toList()) {
+            if (listOf(node.text, node.contentDescription).none { it != null && rules.matching(it.toString()).isNotEmpty() }) continue
+            var parent = node.parent
+            var depth = 0
+            while (parent != null && parent != root && checked.add(parent)) {
+                if (++depth > 60 || parent.windowId != root.windowId || parent.packageName != root.packageName) return null
+                if (isPanel(parent)) return null
+                if (parent.isScrollable) nodes.add(parent)
+                parent = parent.parent
+            }
+        }
+        return inspectSnapshot(root, target, rules, fastConfirm, false, nodes)
+    }
+
     private fun inspectSnapshot(root: AccessibilityNodeInfo, target: String, rules: AdRuleSet,
-        fastConfirm: Boolean = false, hongguo: Boolean = ConfigManager.isKnownHongguo(target)): AdObservation? {
+        fastConfirm: Boolean = false, hongguo: Boolean = ConfigManager.isKnownHongguo(target),
+        selected: Set<AccessibilityNodeInfo>? = null): AdObservation? {
         if (root.packageName?.toString() != target) return null
         val screen = Rect().also(root::getBoundsInScreen)
         if (screen.isEmpty) return null
@@ -100,7 +129,7 @@ internal object AdDetector {
                 val bounds = Rect().also(node::getBoundsInScreen)
                 val visible = !bounds.isEmpty && Rect.intersects(screen, bounds)
                 // 无文字的全宽底部面板可能覆盖播放器，即使应用不报告面板标题也要停止操作。
-                if (visible && childCount > 0 && bounds.top >= screen.top + screen.height() * .15f &&
+                if (visible && (node.isScrollable || childCount == 1) && bounds.top >= screen.top + screen.height() * .15f &&
                     bounds.width() >= screen.width() * .9f && bounds.bottom >= screen.bottom - screen.height() * .08f &&
                     bounds.height() > screen.height() * .35f) outsidePlayer = true
                 if (visible && ((node.isEditable && node.isFocused) ||
@@ -207,6 +236,7 @@ internal object AdDetector {
                     }
                 }
             }
+            if (selected != null) return
             for (i in 0 until childCount) {
                 if (truncated) return
                 val child = if (android.os.Build.VERSION.SDK_INT >= 33)
@@ -220,7 +250,7 @@ internal object AdDetector {
             }
         }
 
-        visit(root, false, 0)
+        if (selected == null) visit(root, false, 0) else selected.forEach { visit(it, false, 0) }
         if (truncated) return null // 扫描不完整不能据此确认广告消失。
         if (hongguo) {
             val player = !blockingPanel && (exitDramaFound ||

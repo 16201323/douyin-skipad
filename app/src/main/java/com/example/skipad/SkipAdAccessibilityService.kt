@@ -110,14 +110,29 @@ class SkipAdAccessibilityService : AccessibilityService() {
         return readEvidence(target)?.isAd == true
     }
 
+    @Volatile private var slowWindow: Pair<String, Int>? = null
+    private var lastTiming = 0L
+
     private fun readEvidence(target: String, selected: TargetWindow? = null): AdObservation? {
         return try {
             val config = ConfigManager.get(this)
             if (!config.isAppEnabled(target)) return null
             val window = selected ?: resolveTargetWindow() ?: return null
             if (window.root.packageName?.toString() != target) return null
-            AdDetector.inspectFocused(window.root, target, config.adRules.snapshot(),
-                fastConfirm = config.fastSkip, hongguo = config.isHongguoApp(target))?.copy(windowId = window.windowId)
+            val key = target to window.windowId
+            val start = android.os.SystemClock.uptimeMillis()
+            val rules = config.adRules.snapshot()
+            val hongguo = config.isHongguoApp(target)
+            val targeted = !hongguo && slowWindow == key
+            val result = if (targeted) AdDetector.inspectByText(window.root, target, rules, config.fastSkip)
+                else AdDetector.inspectFocused(window.root, target, rules, config.fastSkip, hongguo)
+            val end = android.os.SystemClock.uptimeMillis()
+            if (!hongguo && !targeted && end - start > 180) slowWindow = key
+            if (end - lastTiming >= 3000 || result?.isAd == true) {
+                lastTiming = end
+                Log.i(TAG, "ScanTiming text=$targeted ms=${end-start} confidence=${result?.confidence}")
+            }
+            result?.copy(windowId = window.windowId)
         } catch (e: Exception) {
             Log.e(TAG, "读取广告证据失败", e)
             RecognitionHistory.record(this, "读取失败", "无法读取广告证据：${e.javaClass.simpleName}", packageName = target)

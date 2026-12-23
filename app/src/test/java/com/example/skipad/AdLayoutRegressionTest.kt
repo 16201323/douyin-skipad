@@ -51,6 +51,36 @@ class AdLayoutRegressionTest {
         }
     }
 
+    @Test fun targetedQueriesPreserveAdEvidenceAndRejectPanelContent() {
+        val pkg = packages.first()
+        val rules = AdRuleSet.defaults
+        for (label in listOf("上滑继续观看短剧", "5秒后可继续看下一集", "剧情介绍 广告 展开", "广告", "普通剧情介绍")) {
+            val root = player(pkg)
+            val bounds = if (label == "广告") Rect(30, 2150, 108, 2200) else Rect(42, 2249, 914, 2406)
+            shadowOf(root).addChild(node(pkg, label, bounds))
+            val full = AdDetector.inspect(root, pkg)!!
+            val targeted = AdDetector.inspectByText(root, pkg, rules, false)!!
+            assertEquals(label, full.confidence, targeted.confidence)
+            assertEquals(label, full.ruleKey, targeted.ruleKey)
+        }
+        val root = player(pkg)
+        val panel = node(pkg, "评论列表", Rect(0, 1000, 1240, 2772))
+        shadowOf(root).addChild(panel)
+        shadowOf(panel).addChild(node(pkg, "上滑继续观看短剧", Rect(100, 2050, 600, 2200)))
+        assertFalse(AdDetector.inspectByText(root, pkg, rules, true)?.isAd == true)
+    }
+
+    @Test fun playerFooterIsNotACommentSheetBySizeAlone() {
+        val pkg = packages.first()
+        val root = player(pkg)
+        val footer = node(pkg, "", Rect(0, 1000, 1240, 2772))
+        shadowOf(root).addChild(footer)
+        shadowOf(footer).addChild(node(pkg, "第15集", Rect(50, 2000, 200, 2140)))
+        shadowOf(footer).addChild(node(pkg, "短剧 · 剧名", Rect(50, 2560, 800, 2700)))
+        assertTrue(AdDetector.inspect(root, pkg)!!.inPlayer)
+        assertTrue(AdDetector.inspectByText(root, pkg, AdRuleSet.defaults, false)!!.inPlayer)
+    }
+
     @Test fun oversizedTreeCannotProveAnAdOrItsDisappearance() {
         val pkg = packages.first()
         val root = player(pkg)
