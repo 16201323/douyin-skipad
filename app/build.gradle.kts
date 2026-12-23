@@ -56,10 +56,12 @@ android {
         jvmTarget = "17"
     }
 
+    val robolectricRepo = if (providers.gradleProperty("useCentralMirror").orNull == "true")
+        "https://maven-central.storage-download.googleapis.com/maven2" else "https://repo.maven.apache.org/maven2"
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
-            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+            it.systemProperty("robolectric.dependency.repo.url", robolectricRepo)
             it.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
         }
     }
